@@ -3,7 +3,7 @@ name = "nexus"
 version = "0.3.0"
 edition = "2024"
 description = "An agent-native developer environment for the terminal"
-license = "MIT"
+license = "MIT AND Apache-2.0"
 
 [dependencies]
 serde_json = "1.0"

@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.3.0
+
+- Add offline Persian speech-to-text powered by TinyASR.
+- Add verified model installation with pinned Hugging Face revision and SHA-256 checks.
+- Add microphone capture through ALSA arecord.
+- Add audio-file transcription through FFmpeg.
+- Add JSON output with word-level timestamps.
+- Vendor TinyASR source at a recorded upstream revision under its Apache-2.0 license.
+- Add public-project documentation, architecture notes, privacy guidance, contribution guide, and CI.
+
+## 0.2.0
+
+- Add local SQLite memory and adaptive command insights.
+- Add persistent per-user Agent Runtime over a Unix domain socket.
+- Add JSON-RPC memory methods.

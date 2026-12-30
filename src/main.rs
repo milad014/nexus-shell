@@ -1,0 +1,636 @@
+mod memory;
+mod runtime;
+mod speech;
+
+use std::env;
+use std::process::{Command, ExitCode};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn json_escape(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| match c {
+            '"' => "\\\"".to_string(),
+            '\\' => "\\\\".to_string(),
+            '\n' => "\\n".to_string(),
+            '\r' => "\\r".to_string(),
+            '\t' => "\\t".to_string(),
+            c if c.is_control() => format!("\\u{:04x}", c as u32),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+fn emit_json(success: bool, data: &str, error: Option<&str>) {
+    let error = error
+        .map(|e| format!("\"{}\"", json_escape(e)))
+        .unwrap_or_else(|| "null".into());
+    println!(
+        "{{\"success\":{},\"data\":{},\"error\":{},\"metadata\":{{\"version\":\"{}\",\"runtime\":\"nexus-cli\"}}}}",
+        success, data, error, VERSION
+    );
+}
+
+fn command_exists(name: &str) -> bool {
+    Command::new("sh")
+        .args(["-lc", &format!("command -v {} >/dev/null 2>&1", name)])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn help() {
+    println!("NEXUS {VERSION} - Agent-native developer environment");
+    println!();
+    println!("USAGE: nx <command> [options]");
+    println!();
+    println!("CORE:");
+    println!("  nx help                       Show this help");
+    println!("  nx version                    Print version");
+    println!("  nx doctor [--json]            Check the local environment");
+    println!("  nx system inspect [--json]    Inspect host and runtime");
+    println!("  nx project analyze [--json]   Identify the current project");
+    println!();
+    println!("AGENTS:");
+    println!("  nx daemon start|status|stop   Manage the persistent Agent Runtime");
+    println!("  nx agent list [--json]        List registered agents");
+    println!("  nx agent status [--json]      Show Agent Runtime status");
+    println!();
+    println!("MEMORY & INTELLIGENCE:");
+    println!("  nx memory status              Show local memory status");
+    println!("  nx memory pause|resume        Pause or resume capture");
+    println!("  nx memory stats               Show memory statistics");
+    println!("  nx memory add                 Save a manual memory");
+    println!("  nx recall <query>             Search local history and memories");
+    println!("  nx why last                   Analyze the latest failed command");
+    println!("  nx insights                   Analyze usage patterns");
+    println!("  nx feedback last --correct|--wrong [--note TEXT]");
+    println!();
+    println!("SPEECH:");
+    println!("  nx speech status              Check local TinyASR model installation");
+    println!("  nx speech install --pack fa   Install the Persian TinyASR model");
+    println!("  nx listen [--duration 8]      Record from the microphone and transcribe");
+    println!("  nx transcribe <audio-file>    Transcribe an audio file offline");
+    println!("  Use --language fa and --json where supported.");
+    println!();
+    println!("Machine-readable commands use a stable JSON envelope.");
+}
+
+fn doctor(json: bool) -> ExitCode {
+    let checks = [
+        ("zsh", command_exists("zsh")),
+        ("git", command_exists("git")),
+        ("cargo", command_exists("cargo")),
+        ("curl", command_exists("curl")),
+    ];
+    let passed = checks.iter().filter(|(_, ok)| *ok).count();
+    if json {
+        let items = checks
+            .iter()
+            .map(|(name, ok)| format!("{{\"name\":\"{}\",\"available\":{}}}", name, ok))
+            .collect::<Vec<_>>()
+            .join(",");
+        emit_json(
+            true,
+            &format!(
+                "{{\"checks\":[{}],\"passed\":{},\"total\":{}}}",
+                items,
+                passed,
+                checks.len()
+            ),
+            None,
+        );
+    } else {
+        println!("NEXUS environment check");
+        for (name, ok) in checks {
+            println!("  {}  {}", if ok { "✓" } else { "✗" }, name);
+        }
+        println!("\n{passed}/{} checks passed", checks.len());
+    }
+    if passed == checks.len() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn system_inspect(json: bool) -> ExitCode {
+    let os = env::consts::OS;
+    let arch = env::consts::ARCH;
+    let shell = env::var("SHELL").unwrap_or_default();
+    let term = env::var("TERM").unwrap_or_default();
+    let cwd = env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    if json {
+        emit_json(
+            true,
+            &format!(
+                "{{\"os\":\"{}\",\"arch\":\"{}\",\"shell\":\"{}\",\"term\":\"{}\",\"cwd\":\"{}\"}}",
+                json_escape(os),
+                json_escape(arch),
+                json_escape(&shell),
+                json_escape(&term),
+                json_escape(&cwd)
+            ),
+            None,
+        );
+    } else {
+        println!("NEXUS system profile");
+        println!("  OS       {os}");
+        println!("  Arch     {arch}");
+        println!(
+            "  Shell    {}",
+            if shell.is_empty() { "unknown" } else { &shell }
+        );
+        println!(
+            "  Terminal {}",
+            if term.is_empty() { "unknown" } else { &term }
+        );
+        println!("  CWD      {cwd}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn project_analyze(json: bool) -> ExitCode {
+    let cwd = env::current_dir().unwrap_or_default();
+    let markers = [
+        ("package.json", "node"),
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("package-lock.json", "npm"),
+        ("Cargo.toml", "rust"),
+        ("pyproject.toml", "python"),
+        ("requirements.txt", "python"),
+        ("go.mod", "go"),
+        ("pom.xml", "java"),
+        ("composer.json", "php"),
+    ];
+    let detected = markers
+        .iter()
+        .filter(|(file, _)| cwd.join(file).is_file())
+        .map(|(_, kind)| *kind)
+        .collect::<Vec<_>>();
+    if json {
+        let list = detected
+            .iter()
+            .map(|s| format!("\"{}\"", s))
+            .collect::<Vec<_>>()
+            .join(",");
+        emit_json(
+            true,
+            &format!(
+                "{{\"path\":\"{}\",\"types\":[{}],\"is_project\":{}}}",
+                json_escape(&cwd.display().to_string()),
+                list,
+                !detected.is_empty()
+            ),
+            None,
+        );
+    } else if detected.is_empty() {
+        println!("No supported project markers found in {}", cwd.display());
+    } else {
+        println!("Project detected: {}", detected.join(" + "));
+        println!("Path: {}", cwd.display());
+    }
+    ExitCode::SUCCESS
+}
+
+fn agent_command(args: &[String], json: bool) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("list") => {
+            let data = runtime::agents()
+                .unwrap_or_else(|_| serde_json::json!({"agents": [], "runtime": "stopped"}));
+            if json {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!(
+                    "Agent Runtime: {}",
+                    data.get("runtime")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("running")
+                );
+                println!(
+                    "Registered agents: {}",
+                    data.get("count").and_then(|v| v.as_u64()).unwrap_or(0)
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Some("status") => {
+            let data = runtime::status().unwrap_or_else(
+                |_| serde_json::json!({"state": "stopped", "protocol": "json-rpc-2.0"}),
+            );
+            if json {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!(
+                    "Agent Runtime: {}",
+                    data.get("state")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                );
+                println!("Transport:     local Unix socket");
+            }
+            ExitCode::SUCCESS
+        }
+        _ => {
+            if json {
+                emit_json(
+                    false,
+                    "null",
+                    Some("Supported agent commands: list, status"),
+                );
+            } else {
+                eprintln!("Usage: nx agent <list|status>");
+            }
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn daemon_command(args: &[String], json: bool) -> ExitCode {
+    let result = match args.first().map(String::as_str) {
+        Some("start") => runtime::start(),
+        Some("status") => runtime::status()
+            .or_else(|_| Ok(serde_json::json!({"state": "stopped", "protocol": "json-rpc-2.0"}))),
+        Some("stop") => runtime::stop()
+            .or_else(|_| Ok(serde_json::json!({"state": "stopped", "already_stopped": true}))),
+        Some("run") => {
+            return match runtime::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("NEXUS Agent Runtime: {error}");
+                    ExitCode::from(1)
+                }
+            };
+        }
+        _ => {
+            eprintln!("Usage: nx daemon <start|status|stop>");
+            return ExitCode::from(2);
+        }
+    };
+
+    match result {
+        Ok(data) => {
+            if json {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!(
+                    "NEXUS Agent Runtime: {}",
+                    data.get("state")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                );
+                if let Some(socket) = data.get("socket") {
+                    println!("Socket: {socket}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Agent Runtime: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn option_value(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|arg| arg == name)
+        .and_then(|index| args.get(index + 1))
+        .cloned()
+}
+
+fn memory_command(args: &[String], json_output: bool) -> ExitCode {
+    let result = match args.first().map(String::as_str) {
+        Some("status") | Some("stats") => memory::stats(),
+        Some("pause") => memory::set_enabled(false),
+        Some("resume") => memory::set_enabled(true),
+        Some("record") => {
+            let command = option_value(args, "--command").unwrap_or_default();
+            let cwd = option_value(args, "--cwd").unwrap_or_default();
+            let exit_code = option_value(args, "--exit")
+                .and_then(|value| value.parse::<i32>().ok())
+                .unwrap_or(0);
+            memory::record(&command, &cwd, exit_code)
+        }
+        Some("add") => {
+            let kind = option_value(args, "--kind").unwrap_or_else(|| "note".into());
+            let title = option_value(args, "--title").unwrap_or_default();
+            let content = option_value(args, "--content").unwrap_or_default();
+            memory::remember(&kind, &title, &content)
+        }
+        _ => {
+            eprintln!("Usage: nx memory <status|stats|pause|resume|add|record>");
+            return ExitCode::from(2);
+        }
+    };
+
+    match result {
+        Ok(data) => {
+            if json_output {
+                emit_json(true, &data.to_string(), None);
+            } else if args.first().map(String::as_str) == Some("record") {
+                if let Some(suggestion) = data.get("suggestion").filter(|value| !value.is_null()) {
+                    println!();
+                    println!("NEXUS Adaptive Suggestion");
+                    println!(
+                        "{}",
+                        suggestion
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("New suggestion")
+                    );
+                    println!(
+                        "{}",
+                        suggestion
+                            .get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                    );
+                    println!(
+                        "Rate it with: nx feedback last --correct  |  nx feedback last --wrong"
+                    );
+                }
+            } else {
+                println!("NEXUS Memory");
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&data).unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Memory: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn recall_command(args: &[String], json_output: bool) -> ExitCode {
+    let query = args
+        .iter()
+        .filter(|arg| arg.as_str() != "--json")
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if query.trim().is_empty() {
+        eprintln!("Usage: nx recall <search terms>");
+        return ExitCode::from(2);
+    }
+    match memory::recall(&query) {
+        Ok(data) => {
+            if json_output {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!("NEXUS Recall · {}", query);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&data).unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Recall: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn why_command(args: &[String], json_output: bool) -> ExitCode {
+    if args.first().map(String::as_str) != Some("last") {
+        eprintln!("Usage: nx why last");
+        return ExitCode::from(2);
+    }
+    match memory::diagnose_last() {
+        Ok(data) => {
+            if json_output {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!("NEXUS Error Intelligence");
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&data).unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Diagnosis: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn insights_command(json_output: bool) -> ExitCode {
+    match memory::insights() {
+        Ok(data) => {
+            if json_output {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!("NEXUS Adaptive Insights");
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&data).unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Insights: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn feedback_command(args: &[String], json_output: bool) -> ExitCode {
+    if args.first().map(String::as_str) != Some("last") {
+        eprintln!("Usage: nx feedback last --correct|--wrong [--note TEXT]");
+        return ExitCode::from(2);
+    }
+    let outcome = if args.iter().any(|arg| arg == "--correct") {
+        "correct"
+    } else if args.iter().any(|arg| arg == "--wrong") {
+        "wrong"
+    } else {
+        eprintln!("Choose --correct or --wrong");
+        return ExitCode::from(2);
+    };
+    let note = option_value(args, "--note").unwrap_or_default();
+    match memory::feedback_last(outcome, &note) {
+        Ok(data) => {
+            if json_output {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!("Feedback saved: {outcome}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Feedback: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn speech_command(args: &[String], json_output: bool) -> ExitCode {
+    let result = match args.first().map(String::as_str) {
+        Some("status") => speech::status(),
+        Some("install") => {
+            let pack = option_value(args, "--pack").unwrap_or_else(|| "fa".into());
+            speech::install(&pack)
+        }
+        _ => {
+            eprintln!("Usage: nx speech <status|install --pack fa>");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(data) => {
+            if json_output {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!("NEXUS Speech");
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&data).unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Speech: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn speech_result(result: Result<speech::SpeechResult, String>, json_output: bool) -> ExitCode {
+    match result {
+        Ok(result) => {
+            if json_output {
+                emit_json(true, &speech::result_json(&result).to_string(), None);
+            } else if result.text.is_empty() {
+                println!("(No speech detected)");
+            } else {
+                println!("{}", result.text);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("NEXUS Speech: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn listen_command(args: &[String], json_output: bool) -> ExitCode {
+    let language = option_value(args, "--language").unwrap_or_else(|| "fa".into());
+    let duration = option_value(args, "--duration")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(8);
+    speech_result(speech::listen(duration, &language), json_output)
+}
+
+fn transcribe_command(args: &[String], json_output: bool) -> ExitCode {
+    let Some(path) = args
+        .iter()
+        .find(|arg| !arg.starts_with("--") && *arg != "transcribe")
+    else {
+        eprintln!("Usage: nx transcribe <audio-file> [--language fa] [--json]");
+        return ExitCode::from(2);
+    };
+    let language = option_value(args, "--language").unwrap_or_else(|| "fa".into());
+    speech_result(
+        speech::transcribe_file(std::path::Path::new(path), &language),
+        json_output,
+    )
+}
+
+fn main() -> ExitCode {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let json = args.iter().any(|arg| arg == "--json");
+    let command = args.first().map(String::as_str).unwrap_or("help");
+    match command {
+        "help" | "--help" | "-h" => {
+            help();
+            ExitCode::SUCCESS
+        }
+        "version" | "--version" | "-V" => {
+            println!("nx {VERSION}");
+            ExitCode::SUCCESS
+        }
+        "doctor" => doctor(json),
+        "system" if args.get(1).map(String::as_str) == Some("inspect") => system_inspect(json),
+        "project" if args.get(1).map(String::as_str) == Some("analyze") => project_analyze(json),
+        "agent" => agent_command(&args[1..], json),
+        "daemon" => daemon_command(&args[1..], json),
+        "memory" => memory_command(&args[1..], json),
+        "recall" => recall_command(&args[1..], json),
+        "why" => why_command(&args[1..], json),
+        "insights" => insights_command(json),
+        "feedback" => feedback_command(&args[1..], json),
+        "speech" => speech_command(&args[1..], json),
+        "listen" => listen_command(&args[1..], json),
+        "transcribe" => transcribe_command(&args[1..], json),
+        _ => {
+            if json {
+                emit_json(false, "null", Some("Unknown command. Run nx help."));
+            } else {
+                eprintln!("Unknown command: {command}\nRun nx help.");
+            }
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_escape;
+
+    #[test]
+    fn json_escape_handles_quotes_slashes_and_control_characters() {
+        assert_eq!(json_escape("a\"b\\c\n\t"), "a\\\"b\\\\c\\n\\t");
+    }
+
+    #[test]
+    fn json_escape_preserves_unicode() {
+        assert_eq!(json_escape("سلام 🚀"), "سلام 🚀");
+    }
+}

@@ -1,0 +1,26 @@
+# Rust build output
+/target/
+**/target/
+
+# Local runtime state
+.runtime/
+*.sock
+*.pid
+*.log
+*.db
+*.db-shm
+*.db-wal
+
+# Downloaded speech models and temporary audio
+/models/
+*.tzf
+*.onnx
+*.tpar
+*.wav
+*.mp3
+*.flac
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store

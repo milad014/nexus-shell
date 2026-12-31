@@ -318,6 +318,29 @@ fn subshell_groups_isolate_environment_and_working_directory() {
 }
 
 #[test]
+fn numbered_loop_control_unwinds_the_requested_number_of_levels() {
+    let output = mx(
+        &[
+            "-c",
+            "for outer in a b; do for inner in 1 2; do printf '%s%s,' $outer $inner; break 2; done; done",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "a1,");
+
+    let output = mx(
+        &[
+            "-c",
+            "for outer in a b; do for inner in 1 2; do printf '%s%s,' $outer $inner; continue 2; done; done",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "a1,b1,");
+}
+
+#[test]
 fn external_exit_codes_do_not_trigger_internal_loop_control() {
     let output = mx(
         &[
@@ -328,6 +351,26 @@ fn external_exit_codes_do_not_trigger_internal_loop_control() {
     );
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "xx");
+}
+
+#[test]
+fn expands_parameter_prefix_and_suffix_pattern_removal() {
+    let output = mx(
+        &[
+            "-c",
+            "export MILI_PARAMETER_PATTERN=/usr/local/bin/tool.tar.gz; printf '%s:%s:%s' ${MILI_PARAMETER_PATTERN##*/} ${MILI_PARAMETER_PATTERN%.*} ${MILI_PARAMETER_PATTERN%%.*}",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "tool.tar.gz:/usr/local/bin/tool.tar:/usr/local/bin/tool"
+    );
 }
 
 #[test]
@@ -367,6 +410,44 @@ fn external_command_words_are_expanded_once() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "value");
     assert_eq!(fs::read_to_string(&file).unwrap(), "x");
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn read_builtin_assigns_fields_and_preserves_raw_backslashes() {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mx"))
+        .args(["-c", "read first rest; printf '%s:%s' \"$first\" \"$rest\""])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alpha beta gamma\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "alpha:beta gamma");
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mx"))
+        .args(["-c", "read -r line; printf '%s' $line"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"path\\name\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "path\\name");
 }
 
 #[test]

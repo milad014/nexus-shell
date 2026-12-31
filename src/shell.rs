@@ -173,6 +173,7 @@ const RETURN_STATUS: i32 = -3;
 
 thread_local! {
     static LOOP_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static LOOP_CONTROL_REMAINING: Cell<usize> = const { Cell::new(0) };
     static POSITIONAL_ARGS: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
     static FUNCTION_DEPTH: Cell<usize> = const { Cell::new(0) };
     static FUNCTION_RETURN_CODE: Cell<i32> = const { Cell::new(0) };
@@ -204,8 +205,12 @@ fn execute_function(name: &str, args: &[String]) -> Option<i32> {
     })
 }
 
+fn loop_depth() -> usize {
+    LOOP_DEPTH.with(Cell::get)
+}
+
 fn in_loop() -> bool {
-    LOOP_DEPTH.with(|depth| depth.get() > 0)
+    loop_depth() > 0
 }
 
 fn execute_loop_body(script: &language::Script) -> i32 {
@@ -235,20 +240,36 @@ fn builtin(args: &[String]) -> Option<i32> {
     let command = args.first()?.as_str();
     match command {
         "exit" | "quit" => Some(0),
-        "break" => {
-            if args.len() != 1 || !in_loop() {
-                eprintln!("mx: break: only valid without an argument inside a loop");
+        "break" | "continue" => {
+            let is_break = args[0] == "break";
+            if args.len() > 2 || !in_loop() {
+                eprintln!(
+                    "mx: {}: only valid inside a loop (optional positive level)",
+                    args[0]
+                );
                 Some(2)
             } else {
-                Some(BREAK_STATUS)
-            }
-        }
-        "continue" => {
-            if args.len() != 1 || !in_loop() {
-                eprintln!("mx: continue: only valid without an argument inside a loop");
-                Some(2)
-            } else {
-                Some(CONTINUE_STATUS)
+                let levels = args
+                    .get(1)
+                    .map_or(Ok(1usize), |value| value.parse::<usize>());
+                match levels {
+                    Ok(levels) if levels > 0 && levels <= loop_depth() => {
+                        LOOP_CONTROL_REMAINING.with(|remaining| remaining.set(levels));
+                        Some(if is_break {
+                            BREAK_STATUS
+                        } else {
+                            CONTINUE_STATUS
+                        })
+                    }
+                    _ => {
+                        eprintln!(
+                            "mx: {}: level must be between 1 and {}",
+                            args[0],
+                            loop_depth()
+                        );
+                        Some(2)
+                    }
+                }
             }
         }
         "return" => {
@@ -302,7 +323,7 @@ fn builtin(args: &[String]) -> Option<i32> {
         "help" => {
             println!("MILI Shell {VERSION} — experimental preview");
             println!(
-                "Builtins: cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, exit"
+                "Builtins: cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, exit"
             );
             println!("Operators: |, &&, ||, ;, &, <, >, >>, 2>");
             println!("Expansion: $NAME, ${{NAME}}, $?, $$, and leading ~.");
@@ -381,6 +402,64 @@ fn builtin(args: &[String]) -> Option<i32> {
                 }
             }
             Some(0)
+        }
+        "read" => {
+            let mut raw = false;
+            let mut names = args[1..]
+                .iter()
+                .filter_map(|arg| {
+                    if arg == "-r" {
+                        raw = true;
+                        None
+                    } else {
+                        Some(arg.as_str())
+                    }
+                })
+                .collect::<Vec<_>>();
+            if names.is_empty() {
+                names.push("REPLY");
+            }
+            let mut line = String::new();
+            match io::stdin().read_line(&mut line) {
+                Ok(0) => Some(1),
+                Ok(_) => {
+                    while line.ends_with(['\n', '\r']) {
+                        line.pop();
+                    }
+                    if !raw {
+                        let mut unescaped = String::with_capacity(line.len());
+                        let mut chars = line.chars();
+                        while let Some(ch) = chars.next() {
+                            if ch == '\\' {
+                                if let Some(next) = chars.next() {
+                                    unescaped.push(next);
+                                }
+                            } else {
+                                unescaped.push(ch);
+                            }
+                        }
+                        line = unescaped;
+                    }
+                    let trimmed = line.trim();
+                    let mut fields = trimmed.split_whitespace().peekable();
+                    for (index, name) in names.iter().enumerate() {
+                        let value = if index + 1 == names.len() {
+                            fields.by_ref().collect::<Vec<_>>().join(" ")
+                        } else {
+                            fields.next().unwrap_or_default().to_owned()
+                        };
+                        // SAFETY: the shell executor mutates its own environment on one thread.
+                        unsafe {
+                            env::set_var(name, value);
+                        }
+                    }
+                    Some(0)
+                }
+                Err(error) => {
+                    eprintln!("mx: read: {error}");
+                    Some(1)
+                }
+            }
         }
         "unset" => {
             if args.len() == 1 {
@@ -814,6 +893,39 @@ fn matching_arithmetic_expansion(chars: &[char], start: usize) -> Option<(usize,
     None
 }
 
+fn remove_parameter_pattern(value: &str, pattern: &str, operator: &str) -> String {
+    let Ok(pattern) = glob::Pattern::new(pattern) else {
+        return value.to_owned();
+    };
+    let mut boundaries = value
+        .char_indices()
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    boundaries.push(value.len());
+    let candidate = match operator {
+        "#" => boundaries
+            .into_iter()
+            .find(|end| pattern.matches(&value[..*end])),
+        "##" => boundaries
+            .into_iter()
+            .rev()
+            .find(|end| pattern.matches(&value[..*end])),
+        "%" => boundaries
+            .into_iter()
+            .rev()
+            .find(|start| pattern.matches(&value[*start..])),
+        "%%" => boundaries
+            .into_iter()
+            .find(|start| pattern.matches(&value[*start..])),
+        _ => None,
+    };
+    match (operator, candidate) {
+        ("#" | "##", Some(end)) => value[end..].to_owned(),
+        ("%" | "%%", Some(start)) => value[..start].to_owned(),
+        _ => value.to_owned(),
+    }
+}
+
 fn expand_parameter_expression(expression: &str) -> String {
     if let Some(name) = expression.strip_prefix('#')
         && !name.is_empty()
@@ -826,7 +938,9 @@ fn expand_parameter_expression(expression: &str) -> String {
             .unwrap_or_else(|_| "0".into());
     }
 
-    let operators = [":-", ":=", ":+", ":?", "-", "=", "+", "?"];
+    let operators = [
+        ":-", ":=", ":+", ":?", "##", "%%", "#", "%", "-", "=", "+", "?",
+    ];
     let Some((name, operator, word)) = operators.iter().find_map(|operator| {
         expression.find(operator).map(|position| {
             (
@@ -847,6 +961,11 @@ fn expand_parameter_expression(expression: &str) -> String {
     }
 
     let current = env::var(name).ok();
+    if matches!(operator, "#" | "##" | "%" | "%%") {
+        return current
+            .map(|value| remove_parameter_pattern(&value, &expand_text(word), operator))
+            .unwrap_or_default();
+    }
     let is_unset = current.is_none();
     let is_empty = current.as_deref().is_none_or(str::is_empty);
     let use_word = match operator {
@@ -1435,8 +1554,22 @@ fn execute_for_clause(clause: &language::ForClause) -> i32 {
         }
         status = execute_loop_body(&clause.body);
         match status {
-            BREAK_STATUS => return 0,
+            BREAK_STATUS => {
+                let remaining = LOOP_CONTROL_REMAINING.with(Cell::get);
+                if remaining > 1 {
+                    LOOP_CONTROL_REMAINING.with(|value| value.set(remaining - 1));
+                    return BREAK_STATUS;
+                }
+                LOOP_CONTROL_REMAINING.with(|value| value.set(0));
+                return 0;
+            }
             CONTINUE_STATUS => {
+                let remaining = LOOP_CONTROL_REMAINING.with(Cell::get);
+                if remaining > 1 {
+                    LOOP_CONTROL_REMAINING.with(|value| value.set(remaining - 1));
+                    return CONTINUE_STATUS;
+                }
+                LOOP_CONTROL_REMAINING.with(|value| value.set(0));
                 status = 0;
                 continue;
             }
@@ -1451,8 +1584,22 @@ fn execute_while_clause(clause: &language::WhileClause) -> i32 {
     while (execute_script(&clause.condition) != 0) == clause.until {
         status = execute_loop_body(&clause.body);
         match status {
-            BREAK_STATUS => return 0,
+            BREAK_STATUS => {
+                let remaining = LOOP_CONTROL_REMAINING.with(Cell::get);
+                if remaining > 1 {
+                    LOOP_CONTROL_REMAINING.with(|value| value.set(remaining - 1));
+                    return BREAK_STATUS;
+                }
+                LOOP_CONTROL_REMAINING.with(|value| value.set(0));
+                return 0;
+            }
             CONTINUE_STATUS => {
+                let remaining = LOOP_CONTROL_REMAINING.with(Cell::get);
+                if remaining > 1 {
+                    LOOP_CONTROL_REMAINING.with(|value| value.set(remaining - 1));
+                    return CONTINUE_STATUS;
+                }
+                LOOP_CONTROL_REMAINING.with(|value| value.set(0));
                 status = 0;
                 continue;
             }
@@ -2000,6 +2147,29 @@ mod tests {
     }
 
     #[test]
+    fn numbered_break_and_continue_unwind_nested_loops() {
+        let path =
+            std::env::temp_dir().join(format!("mili-loop-levels-{}.txt", std::process::id()));
+        let script = format!(
+            "for outer in a b; do for inner in 1 2; do printf '%s%s,' $outer $inner >> {path}; break 2; done; done",
+            path = path.display()
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a1,");
+        let _ = std::fs::remove_file(&path);
+
+        let path =
+            std::env::temp_dir().join(format!("mili-continue-levels-{}.txt", std::process::id()));
+        let script = format!(
+            "for outer in a b; do for inner in 1 2; do printf '%s%s,' $outer $inner >> {path}; continue 2; done; done",
+            path = path.display()
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a1,b1,");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn break_exits_for_loop_without_running_remaining_iterations() {
         let path = std::env::temp_dir().join(format!("mili-break-{}.txt", std::process::id()));
         let path_text = path.to_string_lossy();
@@ -2053,6 +2223,25 @@ mod tests {
     #[test]
     fn shell_parser_rejects_unclosed_quotes() {
         assert!(language::parse("echo 'unfinished").is_err());
+    }
+
+    #[test]
+    fn parameter_expansion_removes_shortest_and_longest_prefixes_and_suffixes() {
+        unsafe {
+            env::set_var("MILI_PARAMETER_PATTERN", "/usr/local/bin/tool.tar.gz");
+        }
+        assert_eq!(expand_text("${MILI_PARAMETER_PATTERN##*/}"), "tool.tar.gz");
+        assert_eq!(
+            expand_text("${MILI_PARAMETER_PATTERN%.*}"),
+            "/usr/local/bin/tool.tar"
+        );
+        assert_eq!(
+            expand_text("${MILI_PARAMETER_PATTERN%%.*}"),
+            "/usr/local/bin/tool"
+        );
+        unsafe {
+            env::remove_var("MILI_PARAMETER_PATTERN");
+        }
     }
 
     #[test]

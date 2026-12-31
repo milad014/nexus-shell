@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- Add the `read` builtin with basic field assignment and `-r` raw input mode.
+- Add `${VAR#pattern}`, `${VAR##pattern}`, `${VAR%pattern}`, and `${VAR%%pattern}` pattern-removal expansions.
+- Add numbered `break N` and `continue N` across nested loops, and prevent external exit codes from colliding with internal loop-control signals.
+- Expand regression coverage for parameter expansion, nested loop control, and interactive job-control recovery.
+
 ## 0.4.0
 
 - Complete the first substantial MILI shell-language expansion: `while`/`until`, `case`, functions, `return`, `shift`, implicit positional `for`, subshells, and brace groups.

@@ -33,7 +33,7 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Brace command groups `{ ...; }` that execute in the current shell context.
 - POSIX-style shell functions with positional parameters, return, and shift.
 - Pipeline negation with a standalone !, for example ! grep -q needle file.
-- Environment expansion: $NAME, braced variable names, `${VAR:-default}`, `${VAR:=default}`, `${VAR:+alternate}`, `${#VAR}`, $?, and $$.
+- Environment expansion: $NAME, braced variable names, `${VAR:-default}`, `${VAR:=default}`, `${VAR:+alternate}`, `${#VAR}`, `${VAR#pattern}`, `${VAR##pattern}`, `${VAR%pattern}`, `${VAR%%pattern}`, $?, and $$.
 - Integer arithmetic expansion `$((...))` with variables, parentheses, unary signs, and `+`, `-`, `*`, `/`, `%` operators.
 - Unquoted field splitting on whitespace.
 - Filename expansion for unquoted *, ?, and bracket patterns.
@@ -46,13 +46,13 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Login sessions export MILI_LOGIN_SHELL=1 and set SHELL to the running mx executable.
 - Script execution with mx run FILE and sourcing with source FILE.
 
-Built-ins include cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, and exit.
+Built-ins include cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, and exit. `read` supports basic whitespace-delimited assignment and `-r`; full custom-IFS behavior is not implemented.
 
 Foreground pipelines run in their own process groups. MILI temporarily transfers terminal foreground ownership to the pipeline and restores it afterwards. Ctrl+C interrupts the foreground pipeline; Ctrl+Z stops it. Stopped and background jobs can be inspected with jobs, resumed with bg, brought to the foreground with fg, or waited for with wait.
 
 ## Current shell-language limitations
 
-MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators and assignment expressions, parameter pattern-removal modifiers, numbered break/continue levels, and advanced file-descriptor duplication/ordering combinations. The common `$@`/`$*` expansions are supported, but full IFS semantics and all POSIX field-splitting/globbing corner cases are not. Built-ins and compound commands inside multi-stage pipelines are not yet executed as child commands. Here-document expansion supports the implemented variable, command, and arithmetic expansion forms, not every POSIX quoting/backslash edge case.
+MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators and assignment expressions, full POSIX break/continue semantics beyond supported numbered loop levels, and advanced file-descriptor duplication/ordering combinations. The common `$@`/`$*` expansions are supported, but full IFS semantics and all POSIX field-splitting/globbing corner cases are not. Built-ins and compound commands inside multi-stage pipelines are not yet executed as child commands. Here-document expansion supports the implemented variable, command, and arithmetic expansion forms, not every POSIX quoting/backslash edge case.
 
 MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
 

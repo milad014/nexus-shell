@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.4
+
+- Refresh the shell guide with pipefail, job-control, command-resolution, umask, and status-builtin usage.
+- Clarify the remaining compound-command pipeline limitation and next execution-engine milestone.
+- Remove duplicated plugin-permissions documentation.
+
+
 ## 0.9.3
 
 - Add the standard true, false, and colon status builtins.

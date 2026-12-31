@@ -20,12 +20,16 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Simple commands and arguments.
 - Single quotes, double quotes, and backslash escaping.
 - Newline and semicolon command separators.
-- Pipelines with |.
+- Pipelines with |, including the optional set -o pipefail behavior; set +o pipefail restores last-stage status semantics.
 - Conditional execution with && and ||.
 - if/then/elif/else/fi compound conditionals, including nested and multiline blocks.
 - for loops with explicit word lists or implicit function positional arguments: for item in alpha beta; do ...; done and for item; do ...; done.
 - while and until loops with condition and body lists, including break and continue.
 - Background commands with &.
+- Job inspection with jobs -p, jobs -l, jobs -r, and jobs -s; process signaling with kill and job targets such as %1.
+- Command resolution with type, type -t, and type -a; command bypasses shell functions/builtins, while builtin explicitly invokes a builtin.
+- Process permission mask management with umask, including octal and symbolic output.
+- Standard status builtins: true, false, and :.
 - Input, output, append, and stderr redirections: <, >, >>, 2>, and `2>&1` (left-to-right ordering for `>file 2>&1` and `2>&1 >file`).
 - Here-documents with `<<DELIMITER`; unquoted delimiters enable parameter/command/arithmetic expansion, while quoted delimiters preserve literal content. `<<-` strips leading tabs from body and delimiter lines.
 - case/esac selection with alternative patterns and wildcard matching.
@@ -46,15 +50,35 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Login sessions export MILI_LOGIN_SHELL=1 and set SHELL to the running mx executable.
 - Script execution with mx run FILE and sourcing with source FILE.
 
-Built-ins include cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, and exit. `read` supports basic whitespace-delimited assignment and `-r`; full custom-IFS behavior is not implemented.
+Built-ins include cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, set, type, kill, command, builtin, umask, true, false, :, break, continue, return, shift, help, and exit. read supports basic whitespace-delimited assignment and -r; full custom-IFS behavior is not implemented.
 
-Foreground pipelines run in their own process groups. MILI temporarily transfers terminal foreground ownership to the pipeline and restores it afterwards. Ctrl+C interrupts the foreground pipeline; Ctrl+Z stops it. Stopped and background jobs can be inspected with jobs, resumed with bg, brought to the foreground with fg, or waited for with wait.
+Useful examples:
+
+~~~bash
+set -o pipefail
+false | true
+printf 'pipeline status: %s\\n' $?
+
+type -a printf
+command -v sh
+builtin pwd
+
+sleep 30 &
+jobs -l
+kill -TERM %1
+wait %1
+
+umask 027
+umask -S
+~~~
+
+Foreground pipelines run in their own process groups. MILI temporarily transfers terminal foreground ownership to the pipeline and restores it afterwards. Ctrl+C interrupts the foreground pipeline; Ctrl+Z stops it. Stopped and background jobs can be inspected with jobs and its filters, resumed with bg, brought to the foreground with fg, signaled with kill, or waited for with wait.
 
 ## Current shell-language limitations
 
 Install or update the user-local binary with `bash scripts/install.sh`. The installer keeps a timestamped backup and deliberately leaves the account login shell unchanged.
 
-MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators and assignment expressions, full POSIX break/continue semantics beyond supported numbered loop levels, and advanced file-descriptor duplication/ordering combinations. The common `$@`/`$*` expansions are supported, but basic custom `IFS` delimiters and empty-IFS behavior are supported; all POSIX field-splitting/globbing corner cases are not. Simple shell built-ins are executed in isolated child shells when used as pipeline stages; compound commands and built-in redirections inside multi-stage pipelines remain unsupported. Here-document expansion supports the implemented variable, command, and arithmetic expansion forms, not every POSIX quoting/backslash edge case.
+MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators and assignment expressions, full POSIX break/continue semantics beyond supported numbered loop levels, and advanced file-descriptor duplication/ordering combinations. The common `$@`/`$*` expansions are supported, but basic custom `IFS` delimiters and empty-IFS behavior are supported; all POSIX field-splitting/globbing corner cases are not. Simple commands and supported built-ins can be used as pipeline stages, with redirections handled by the process executor. Compound AST nodes (if/for/while/case/group/subshell/function stages) are not yet first-class pipeline stages: the current pipeline AST still stores simple command nodes. This is a primary target for the next execution-engine milestone. Here-document expansion supports the implemented variable, command, and arithmetic expansion forms, not every POSIX quoting/backslash edge case.
 
 MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
 

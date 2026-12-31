@@ -1,5 +1,6 @@
 mod devtools;
 mod memory;
+mod mcp;
 mod plugins;
 mod runtime;
 mod shell;
@@ -61,6 +62,7 @@ fn help() {
     println!("  mx daemon start|status|stop   Manage the persistent Agent Runtime");
     println!("  mx agent list [--json]        List registered agents");
     println!("  mx agent status [--json]      Show Agent Runtime status");
+    println!("  mx mcp serve                  Run the local MCP stdio server");
     println!();
     println!("MEMORY & INTELLIGENCE:");
     println!("  mx memory status              Show local memory status");
@@ -701,6 +703,13 @@ fn main() -> ExitCode {
         "system" if args.get(1).map(String::as_str) == Some("inspect") => system_inspect(json),
         "project" if args.get(1).map(String::as_str) == Some("analyze") => project_analyze(json),
         "agent" => agent_command(&args[1..], json),
+        "mcp" if args.get(1).map(String::as_str) == Some("serve") => match mcp::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("MILI MCP: {error}");
+                ExitCode::from(1)
+            }
+        },
         "daemon" => daemon_command(&args[1..], json),
         "memory" => memory_command(&args[1..], json),
         "recall" => recall_command(&args[1..], json),

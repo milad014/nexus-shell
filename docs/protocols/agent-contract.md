@@ -101,4 +101,18 @@ Example memory lookup:
       "params": { "query": "cargo build" }
     }
 
-These methods let local agents use the same memory store as the CLI. They do not expose arbitrary shell execution. MCP and ACP adapters are not yet implemented.
+These methods let local agents use the same memory store as the CLI. They do not expose arbitrary shell execution. The MCP stdio adapter is documented below; the ACP adapter is not yet implemented.
+
+
+## MCP adapter (v0.1)
+
+The stdio adapter is started with `mx mcp serve` and implements MCP protocol version `2025-06-18`:
+
+- `initialize`, `notifications/initialized`, and `ping`.
+- `tools/list` advertises the four local-memory tools.
+- `tools/call` dispatches only to those explicit memory operations.
+- JSON-RPC notifications do not receive responses.
+- Parse errors and unknown methods return JSON-RPC errors.
+- Tool errors use MCP `isError: true` results.
+
+The adapter intentionally does not expose shell execution, arbitrary filesystem operations, network access, secrets, or agent spawning. A future capability system must be implemented and audited before expanding this tool surface.

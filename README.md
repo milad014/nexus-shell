@@ -167,6 +167,16 @@ The runtime uses JSON-RPC 2.0 over a local Unix socket. Implemented methods incl
 
 The runtime currently provides the transport and shared-memory boundary. It does not yet supervise or spawn independent agent processes, and it does not expose arbitrary shell execution.
 
+### MCP server
+
+MILI provides a local Model Context Protocol (MCP) server over stdio:
+
+```bash
+mx mcp serve
+```
+
+Register the command in an MCP-compatible client as a stdio server with executable `mx` and argument `mcp serve`. The initial adapter exposes only local-memory tools: `memory_status`, `memory_recall`, `memory_insights`, and `memory_add`. It does not expose arbitrary command execution, filesystem access, or network access.
+
 ## Architecture
 
 ~~~text

@@ -125,6 +125,25 @@ fn executes_pipelines_and_conditionals() {
 }
 
 #[test]
+fn executes_until_loops_from_command_line() {
+    let directory = temp_dir("until-loop");
+    let marker = directory.join("ready");
+    let command = format!(
+        "until test -e {}; do touch {}; done",
+        marker.display(),
+        marker.display()
+    );
+    let output = mx(&["-c", &command], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(marker.exists());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn executes_while_loops_and_loop_control_from_command_line() {
     let directory = temp_dir("while-loop");
     let marker = directory.join("marker");
@@ -296,6 +315,19 @@ fn subshell_groups_isolate_environment_and_working_directory() {
         String::from_utf8_lossy(&output.stdout),
         format!("outer:{}", std::env::current_dir().unwrap().display())
     );
+}
+
+#[test]
+fn external_exit_codes_do_not_trigger_internal_loop_control() {
+    let output = mx(
+        &[
+            "-c",
+            "for item in one two; do sh -c 'exit 254'; printf x; done",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "xx");
 }
 
 #[test]

@@ -167,9 +167,9 @@ impl Validator for MiliHelper {}
 impl Helper for MiliHelper {}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const BREAK_STATUS: i32 = 254;
-const CONTINUE_STATUS: i32 = 253;
-const RETURN_STATUS: i32 = 252;
+const BREAK_STATUS: i32 = -1;
+const CONTINUE_STATUS: i32 = -2;
+const RETURN_STATUS: i32 = -3;
 
 thread_local! {
     static LOOP_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -1448,7 +1448,7 @@ fn execute_for_clause(clause: &language::ForClause) -> i32 {
 
 fn execute_while_clause(clause: &language::WhileClause) -> i32 {
     let mut status = 0;
-    while execute_script(&clause.condition) == 0 {
+    while (execute_script(&clause.condition) != 0) == clause.until {
         status = execute_loop_body(&clause.body);
         match status {
             BREAK_STATUS => return 0,
@@ -1974,6 +1974,19 @@ mod tests {
         unsafe {
             env::remove_var("MILI_CASE_TEST");
         }
+    }
+
+    #[test]
+    fn until_loop_runs_until_condition_becomes_true() {
+        let path = std::env::temp_dir().join(format!("mili-until-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "until test -e {path}; do touch {path}; done",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert!(path.exists());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

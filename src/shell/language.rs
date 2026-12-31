@@ -542,6 +542,7 @@ pub struct ForClause {
 pub struct WhileClause {
     pub condition: Script,
     pub body: Script,
+    pub until: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -675,7 +676,7 @@ impl Parser<'_> {
                 CommandNode::If(self.parse_if_clause()?)
             } else if self.is_keyword("for") {
                 CommandNode::For(self.parse_for_clause()?)
-            } else if self.is_keyword("while") {
+            } else if self.is_keyword("while") || self.is_keyword("until") {
                 CommandNode::While(self.parse_while_clause()?)
             } else if self.is_keyword("case") {
                 CommandNode::Case(self.parse_case_clause()?)
@@ -787,7 +788,12 @@ impl Parser<'_> {
     }
 
     fn parse_while_clause(&mut self) -> Result<WhileClause, SyntaxError> {
-        self.expect_keyword("while")?;
+        let until = self.is_keyword("until");
+        if until {
+            self.expect_keyword("until")?;
+        } else {
+            self.expect_keyword("while")?;
+        }
         self.skip_separators();
         let condition = self.parse_script_until(&["do"])?;
         if condition.items.is_empty() {
@@ -797,7 +803,11 @@ impl Parser<'_> {
         self.skip_separators();
         let body = self.parse_script_until(&["done"])?;
         self.expect_keyword("done")?;
-        Ok(WhileClause { condition, body })
+        Ok(WhileClause {
+            condition,
+            body,
+            until,
+        })
     }
 
     fn is_function_definition(&self) -> bool {
@@ -1430,6 +1440,16 @@ mod tests {
         );
         assert_eq!(clause.arms[2].patterns[0].literal(), "*");
         assert!(parse("case value in text) echo missing-esac").is_err());
+    }
+
+    #[test]
+    fn parser_builds_until_loop() {
+        let script = parse("until test -e ready; do echo waiting; done").unwrap();
+        let CommandNode::While(clause) = &script.items[0].command else {
+            panic!("expected until clause");
+        };
+        assert!(clause.until);
+        assert_eq!(clause.body.items.len(), 1);
     }
 
     #[test]

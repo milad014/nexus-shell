@@ -24,7 +24,7 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Conditional execution with && and ||.
 - if/then/elif/else/fi compound conditionals, including nested and multiline blocks.
 - for loops with explicit word lists or implicit function positional arguments: for item in alpha beta; do ...; done and for item; do ...; done.
-- while loops with condition and body lists, including break and continue.
+- while and until loops with condition and body lists, including break and continue.
 - Background commands with &.
 - Input, output, append, and stderr redirections: <, >, >>, 2>, and `2>&1` (canonical `>file 2>&1` ordering).
 - Here-documents with `<<DELIMITER`; unquoted delimiters enable parameter/command expansion, while quoted delimiters preserve literal content. `<<-` strips leading tabs from body and delimiter lines.

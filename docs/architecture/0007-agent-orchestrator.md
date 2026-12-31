@@ -28,11 +28,12 @@ There is no generic command, shell, filesystem, HTTP, or arbitrary MCP dispatch 
 
 ```sh
 mx agent run --goal "Find what I previously decided about the project architecture"
+ollama pull qwen2.5-coder:1.5b
 mx agent run --goal "Summarize my Rust ownership notes" --provider ollama --model qwen2.5-coder:1.5b --max-steps 6
 MILI_AGENT_MODEL=qwen2.5-coder:1.5b mx agent run --goal "..."
 ```
 
-Defaults: Ollama provider, `qwen2.5-coder:1.5b`, six steps. The maximum supported step budget is eight.
+Defaults: Ollama provider and six steps. A model must be supplied with `--model` or `MILI_AGENT_MODEL`; MILI deliberately does not select an arbitrary installed model because base/completion-only and vision models may not follow the action contract. The maximum supported step budget is eight.
 
 ## Current limitations and next work
 

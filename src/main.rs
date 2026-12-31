@@ -309,7 +309,7 @@ fn agent_run_command(args: &[String], json_output: bool) -> ExitCode {
     let provider = option_value(args, "--provider").unwrap_or_else(|| "ollama".into());
     let model = option_value(args, "--model")
         .or_else(|| env::var("MILI_AGENT_MODEL").ok())
-        .unwrap_or_else(|| "qwen2.5-coder:1.5b".into());
+        .unwrap_or_default();
     let max_steps = option_value(args, "--max-steps")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(6);

@@ -517,6 +517,8 @@ pub enum CommandNode {
     While(WhileClause),
     Case(CaseClause),
     FunctionDefinition(FunctionDefinition),
+    Subshell(SubshellClause),
+    Group(GroupClause),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -555,6 +557,17 @@ pub struct CaseArm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionDefinition {
     pub name: String,
+    pub body: Script,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubshellClause {
+    pub body: Script,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupClause {
     pub body: Script,
 }
 
@@ -636,7 +649,9 @@ impl Parser<'_> {
             if stop_words.iter().any(|word| self.is_keyword(word))
                 || matches!(
                     self.peek(),
-                    Some(TokenKind::DoubleSemicolon | TokenKind::RightBrace)
+                    Some(
+                        TokenKind::DoubleSemicolon | TokenKind::RightBrace | TokenKind::RightParen
+                    )
                 )
             {
                 break;
@@ -648,6 +663,7 @@ impl Parser<'_> {
                         | TokenKind::DoubleSemicolon
                         | TokenKind::Ampersand
                         | TokenKind::RightBrace
+                        | TokenKind::RightParen
                 )
             ) {
                 return Err(self.error_here("unexpected command separator"));
@@ -663,6 +679,10 @@ impl Parser<'_> {
                 CommandNode::Case(self.parse_case_clause()?)
             } else if self.is_function_definition() {
                 CommandNode::FunctionDefinition(self.parse_function_definition()?)
+            } else if matches!(self.peek(), Some(TokenKind::LeftParen)) {
+                CommandNode::Subshell(self.parse_subshell_clause()?)
+            } else if matches!(self.peek(), Some(TokenKind::LeftBrace)) {
+                CommandNode::Group(self.parse_group_clause()?)
             } else {
                 CommandNode::AndOr(self.parse_and_or()?)
             };
@@ -686,7 +706,7 @@ impl Parser<'_> {
                     self.take();
                     false
                 }
-                Some(TokenKind::DoubleSemicolon) => false,
+                Some(TokenKind::DoubleSemicolon | TokenKind::RightParen) => false,
                 None => false,
                 _ => return Err(self.error_here("expected ';', '&', or end of input")),
             };
@@ -795,6 +815,46 @@ impl Parser<'_> {
                 },
             ])
         )
+    }
+
+    fn parse_group_clause(&mut self) -> Result<GroupClause, SyntaxError> {
+        self.take();
+        self.skip_separators();
+        let body = self.parse_script_until(&[])?;
+        if !matches!(self.peek(), Some(TokenKind::RightBrace)) {
+            return Err(self.error_here("expected '}' after command group"));
+        }
+        self.take();
+        Ok(GroupClause { body })
+    }
+
+    fn parse_subshell_clause(&mut self) -> Result<SubshellClause, SyntaxError> {
+        let opening = self.take().expect("peeked opening parenthesis exists");
+        self.skip_separators();
+        let body_start = self
+            .tokens
+            .get(self.cursor)
+            .map(|token| token.offset)
+            .unwrap_or(self.eof_offset);
+        let body = self.parse_script_until(&[])?;
+        let Some(Token {
+            kind: TokenKind::RightParen,
+            offset: body_end,
+        }) = self.tokens.get(self.cursor).cloned()
+        else {
+            return Err(syntax_error(
+                "expected ')' after subshell body",
+                opening.offset,
+            ));
+        };
+        let source = self
+            .source
+            .get(body_start..body_end)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        self.take();
+        Ok(SubshellClause { body, source })
     }
 
     fn parse_function_definition(&mut self) -> Result<FunctionDefinition, SyntaxError> {
@@ -1308,6 +1368,27 @@ mod tests {
 
         let quoted = parse("echo 'if'").unwrap();
         assert!(matches!(quoted.items[0].command, CommandNode::AndOr(_)));
+    }
+
+    #[test]
+    fn parser_builds_brace_command_groups() {
+        let script = parse("{ echo first; echo second; }").unwrap();
+        let CommandNode::Group(group) = &script.items[0].command else {
+            panic!("expected group");
+        };
+        assert_eq!(group.body.items.len(), 2);
+        assert!(parse("{ echo missing-close;").is_err());
+    }
+
+    #[test]
+    fn parser_builds_nested_subshell_groups() {
+        let script = parse("(echo outer; (echo inner))").unwrap();
+        let CommandNode::Subshell(clause) = &script.items[0].command else {
+            panic!("expected subshell");
+        };
+        assert_eq!(clause.body.items.len(), 2);
+        assert!(clause.source.contains("echo outer"));
+        assert!(parse("(echo missing-close").is_err());
     }
 
     #[test]

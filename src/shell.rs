@@ -1372,6 +1372,22 @@ fn execute_while_clause(clause: &language::WhileClause) -> i32 {
     status
 }
 
+fn execute_subshell_clause(clause: &language::SubshellClause) -> i32 {
+    let Ok(executable) = env::current_exe() else {
+        return 1;
+    };
+    Command::new(executable)
+        .arg("-c")
+        .arg(&clause.source)
+        .env("MILI_SUBSHELL", "1")
+        .status()
+        .map(|status| status.code().unwrap_or(1))
+        .unwrap_or_else(|error| {
+            eprintln!("mx: cannot start subshell: {error}");
+            1
+        })
+}
+
 fn execute_case_clause(clause: &language::CaseClause) -> i32 {
     let value = expand_word_fields(&clause.word).join(" ");
     for arm in &clause.arms {
@@ -1432,6 +1448,20 @@ fn execute_script(script: &language::Script) -> i32 {
                     .unwrap_or_else(|error| error.into_inner())
                     .insert(function.name.clone(), function.body.clone());
                 0
+            }
+            language::CommandNode::Subshell(clause) => {
+                if item.background {
+                    spawn_background_list(item)
+                } else {
+                    execute_subshell_clause(clause)
+                }
+            }
+            language::CommandNode::Group(group) => {
+                if item.background {
+                    spawn_background_list(item)
+                } else {
+                    execute_script(&group.body)
+                }
             }
         };
         if matches!(status, BREAK_STATUS | CONTINUE_STATUS | RETURN_STATUS) {

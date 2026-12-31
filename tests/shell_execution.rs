@@ -248,6 +248,37 @@ fn executes_shell_functions_with_positional_arguments() {
 }
 
 #[test]
+fn brace_groups_execute_in_the_current_shell_context() {
+    let output = mx(&["-c", "cd /tmp; { cd /; }; pwd"], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "/\n");
+}
+
+#[test]
+fn subshell_groups_isolate_environment_and_working_directory() {
+    let output = mx(
+        &[
+            "-c",
+            "export MILI_SUBSHELL_TEST=outer; (export MILI_SUBSHELL_TEST=inner; cd /); printf '%s:%s' $MILI_SUBSHELL_TEST $PWD",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("outer:{}", std::env::current_dir().unwrap().display())
+    );
+}
+
+#[test]
 fn expands_integer_arithmetic_expressions() {
     let output = mx(
         &[

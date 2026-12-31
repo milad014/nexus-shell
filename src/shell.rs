@@ -909,6 +909,25 @@ fn parse_job_id(value: Option<&String>) -> Option<u32> {
     value.and_then(|value| value.trim_start_matches('%').parse::<u32>().ok())
 }
 
+fn reset_child_signal_dispositions() -> io::Result<()> {
+    let default = signal::SigAction::new(
+        signal::SigHandler::SigDfl,
+        signal::SaFlags::empty(),
+        signal::SigSet::empty(),
+    );
+    for signal in [
+        Signal::SIGINT,
+        Signal::SIGQUIT,
+        Signal::SIGTSTP,
+        Signal::SIGTTIN,
+        Signal::SIGTTOU,
+    ] {
+        // SAFETY: installing the default disposition is async-signal-safe.
+        unsafe { signal::sigaction(signal, &default) }.map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
 fn with_tty_foreground<T>(pgid: Pid, action: impl FnOnce() -> T) -> T {
     let stdin = io::stdin();
     let original = tcgetpgrp(&stdin).ok();
@@ -918,12 +937,16 @@ fn with_tty_foreground<T>(pgid: Pid, action: impl FnOnce() -> T) -> T {
         signal::SigSet::empty(),
     );
     let old_action = unsafe { signal::sigaction(Signal::SIGTTOU, &ignore).ok() };
-    if original.is_some() {
-        let _ = tcsetpgrp(&stdin, pgid);
+    if original.is_some()
+        && let Err(error) = tcsetpgrp(&stdin, pgid)
+    {
+        eprintln!("mx: tcsetpgrp({pgid}) failed: {error}");
     }
     let result = action();
-    if let Some(original) = original {
-        let _ = tcsetpgrp(&stdin, original);
+    if let Some(original) = original
+        && let Err(error) = tcsetpgrp(&stdin, original)
+    {
+        eprintln!("mx: tcsetpgrp({original}) restore failed: {error}");
     }
     if let Some(old_action) = old_action {
         let _ = unsafe { signal::sigaction(Signal::SIGTTOU, &old_action) };
@@ -1825,10 +1848,16 @@ fn spawn_compound_pipeline_stage(
     io::stdout().flush()?;
     io::stderr().flush()?;
     // SAFETY: the shell executor is single-threaded and no shell mutex is held
-    // across fork. The child immediately installs pipeline descriptors and
-    // executes the already-parsed AST without re-entering the Rust runtime.
+    // across fork. This process does not create worker threads in the shell path.
+    // The child restores interactive signal defaults, joins the pipeline group,
+    // duplicates its inherited pipe ends, drops every original OwnedFd, and
+    // evaluates only the already-parsed AST. The parent retains only the next
+    // reader; this ownership discipline is required for EOF and child reaping.
     match unsafe { fork() }.map_err(io::Error::from)? {
         ForkResult::Child => {
+            if reset_child_signal_dispositions().is_err() {
+                std::process::exit(1);
+            }
             let target_group = if process_group.as_raw() == 0 {
                 Pid::from_raw(0)
             } else {
@@ -2231,6 +2260,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
         // duplication runs after Command has installed the child's stdio handles.
         unsafe {
             command.pre_exec(move || {
+                reset_child_signal_dispositions()?;
                 if let Some(target_group) = target_group {
                     let target = if target_group == 0 {
                         Pid::from_raw(0)

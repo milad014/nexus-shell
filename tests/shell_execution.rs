@@ -1,11 +1,15 @@
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Output, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 fn mx(args: &[&str], cwd: Option<&std::path::Path>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
@@ -24,6 +28,121 @@ fn temp_dir(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("mili-{label}-{}-{nonce}", std::process::id()));
     fs::create_dir_all(&path).expect("temporary directory should be created");
     path
+}
+
+#[test]
+fn interactive_pty_preserves_terminal_job_control_after_interrupt_stop_and_fg() {
+    let directory = temp_dir("pty-job-control");
+    let config_home = directory.join("config");
+    fs::create_dir_all(config_home.join("mili")).unwrap();
+    fs::write(config_home.join("mili/milirc"), "if true; then\n").unwrap();
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_mx"));
+    command.cwd(&directory);
+    command.env("HOME", &directory);
+    command.env("MILI_CONFIG_HOME", &config_home);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
+    let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 2048];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(size) => {
+                    if sender.send(buffer[..size].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut output = Vec::new();
+    let wait_for = |output: &mut Vec<u8>, needle: &str, timeout: Duration| {
+        let deadline = Instant::now() + timeout;
+        while !String::from_utf8_lossy(output).contains(needle) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "PTY did not emit {needle:?}: {}",
+                String::from_utf8_lossy(output)
+            );
+            match receiver.recv_timeout(remaining) {
+                Ok(bytes) => output.extend(bytes),
+                Err(error) => panic!(
+                    "PTY read failed while waiting for {needle:?}: {error}; output={}",
+                    String::from_utf8_lossy(output)
+                ),
+            }
+        }
+    };
+    let wait_for_prompt_count = |output: &mut Vec<u8>, count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let text = String::from_utf8_lossy(output);
+            if text.matches("❯ ").count() >= count {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "PTY prompt #{count} missing: {text}");
+            match receiver.recv_timeout(remaining) {
+                Ok(bytes) => output.extend(bytes),
+                Err(error) => panic!(
+                    "PTY prompt wait failed: {error}; output={}",
+                    String::from_utf8_lossy(output)
+                ),
+            }
+        }
+    };
+
+    wait_for_prompt_count(&mut output, 1);
+    assert!(String::from_utf8_lossy(&output).contains("milirc"));
+    writer.write_all(b"sleep 5\n").unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(200));
+    writer.write_all(&[3]).unwrap(); // Ctrl+C to the foreground process group.
+    writer.flush().unwrap();
+    wait_for_prompt_count(&mut output, 2);
+
+    writer.write_all(b"sleep 5\n").unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(200));
+    writer.write_all(&[26]).unwrap(); // Ctrl+Z to stop the foreground process group.
+    writer.flush().unwrap();
+    wait_for(&mut output, "[1] stopped", Duration::from_secs(3));
+    wait_for_prompt_count(&mut output, 3);
+    thread::sleep(Duration::from_millis(150));
+
+    writer.write_all(b"fg %1\n").unwrap();
+    writer.flush().unwrap();
+    wait_for(&mut output, "fg %1", Duration::from_secs(2));
+    thread::sleep(Duration::from_millis(200));
+    writer.write_all(&[3]).unwrap();
+    writer.flush().unwrap();
+    wait_for_prompt_count(&mut output, 4);
+
+    writer.write_all(b"printf 'PTY_RESTORED\\n'\n").unwrap();
+    writer.flush().unwrap();
+    wait_for(&mut output, "PTY_RESTORED", Duration::from_secs(3));
+    writer.write_all(b"exit\n").unwrap();
+    writer.flush().unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.exit_code(), 0);
+    drop(pair.master);
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -210,6 +329,23 @@ fn executes_compound_and_function_pipeline_stages() {
     let output = mx(&["-c", "if true; then printf bg; fi | cat & wait"], None);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).ends_with("bg"));
+}
+
+#[test]
+fn bg_resumes_a_stopped_background_job_and_wait_reaps_it() {
+    let output = mx(
+        &[
+            "-c",
+            "sleep 1 & kill -STOP %1; bg %1; wait %1; printf resumed",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("resumed"));
 }
 
 #[test]

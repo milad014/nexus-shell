@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.2
+
+- Restore default interactive signal dispositions in spawned command and compound-stage children.
+- Fix Ctrl+Z job stopping when the interactive line editor has installed signal handlers.
+- Add real-PTY acceptance coverage for Ctrl+C, Ctrl+Z, fg, and terminal restoration; cover bg/wait resumption separately.
+- Add deterministic malformed-input corpus testing to guard lexer/parser panic safety.
+- Add a tested atomic rollback script that restores a selected or newest timestamped binary backup.
+- Extend CI with RustSec dependency auditing and Ubuntu 22.04/24.04 build/test coverage.
+
 ## 0.10.1
 
 - Remove the legacy duplicate command-vector representation from pipeline ASTs.

@@ -53,7 +53,7 @@ Words retain ordered fragments with quote provenance: Unquoted, Single, Double, 
 
 ## Process and terminal semantics
 
-Each foreground pipeline is placed in a process group. MILI transfers terminal foreground ownership to that group, waits for completion or stop, and restores the original foreground group. Background and stopped jobs are tracked for jobs, fg, bg, and wait. This is an incremental job-control implementation; it is not a claim of complete POSIX job-control conformance.
+Each foreground pipeline is placed in a process group. MILI transfers terminal foreground ownership to that group, waits for completion or stop, and restores the original foreground group. Spawned children restore default dispositions for interactive signals (SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU), avoiding accidental inheritance of the line editor's signal handlers. Background and stopped jobs are tracked for jobs, fg, bg, and wait. This is an incremental job-control implementation; it is not a claim of complete POSIX job-control conformance.
 
 ## Known limitations
 

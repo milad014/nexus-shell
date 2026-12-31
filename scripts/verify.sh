@@ -7,6 +7,12 @@ cd "$ROOT_DIR"
 printf '\n== Formatting ==\n'
 cargo fmt -- --check
 
+printf '\n== Locked check ==\n'
+cargo check --locked
+
+printf '\n== Installer rollback ==\n'
+bash scripts/test-rollback.sh
+
 printf '\n== Tests ==\n'
 cargo test --locked --all-targets
 

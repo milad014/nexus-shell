@@ -1729,6 +1729,26 @@ mod tests {
     }
 
     #[test]
+    fn lexer_and_parser_never_panic_on_deterministic_malformed_input_corpus() {
+        let alphabet = [
+            'a', 'b', ' ', '\n', '|', '&', ';', '(', ')', '{', '}', '<', '>', '\'', '"', '\\', '$',
+            '!', '2', '*', '?', '[', ']', 'é', 'س',
+        ];
+        let mut seed = 0x9e37_79b9_u32;
+        for case in 0..2048_usize {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let length = (seed as usize ^ case) % 64;
+            let mut input = String::with_capacity(length);
+            for _ in 0..length {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                input.push(alphabet[(seed as usize) % alphabet.len()]);
+            }
+            let result = std::panic::catch_unwind(|| parse(&input));
+            assert!(result.is_ok(), "lexer/parser panicked for input: {input:?}");
+        }
+    }
+
+    #[test]
     fn parser_rejects_incomplete_syntax_at_eof_offset() {
         for input in ["| echo", "echo |", "echo &&", "echo >"] {
             let error = parse(input).unwrap_err();

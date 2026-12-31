@@ -2,7 +2,7 @@
 
 ## 0.3.0
 
-- Extend the shell grammar with `while` loops, `break`, `continue`, `case`/`esac` pattern selection, and literal here-documents.
+- Extend the shell grammar with `while` loops, `break`, `continue`, `case`/`esac` pattern selection, and expandable/literal here-documents with quote-sensitive delimiter behavior.
 - Add POSIX-style shell function definitions with positional arguments, `return`, and `shift`.
 - Expand shell parser, runtime, and CLI integration coverage.
 - Add offline Persian speech-to-text powered by TinyASR.

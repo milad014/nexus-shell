@@ -449,6 +449,7 @@ pub struct Redirection {
     pub kind: RedirectionKind,
     pub target: Word,
     pub here_doc_body: Option<String>,
+    pub here_doc_expand: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -950,10 +951,15 @@ impl Parser<'_> {
                             token.offset,
                         ));
                     };
+                    let here_doc_expand = target
+                        .parts
+                        .iter()
+                        .all(|part| part.quote == QuoteMode::Unquoted);
                     redirects.push(Redirection {
                         kind: RedirectionKind::HereDoc,
                         target,
                         here_doc_body: None,
+                        here_doc_expand,
                     });
                 }
                 Some(TokenKind::HereDocBody(_)) => {
@@ -995,6 +1001,7 @@ impl Parser<'_> {
                         kind,
                         target,
                         here_doc_body: None,
+                        here_doc_expand: false,
                     });
                 }
                 _ => break,

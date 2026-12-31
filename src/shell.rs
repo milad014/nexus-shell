@@ -978,7 +978,13 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             let opened = match redirect.kind {
                 language::RedirectionKind::Stdin => File::open(&target).map(Stdio::from),
                 language::RedirectionKind::HereDoc => {
-                    here_doc_body = redirect.here_doc_body.clone();
+                    here_doc_body = redirect.here_doc_body.as_deref().map(|body| {
+                        if redirect.here_doc_expand {
+                            expand_text(body)
+                        } else {
+                            body.to_owned()
+                        }
+                    });
                     Ok(Stdio::piped())
                 }
                 language::RedirectionKind::Stdout => open_output(&target, false).map(Stdio::from),

@@ -190,6 +190,30 @@ fn executes_literal_here_documents_and_continues_after_the_delimiter() {
 }
 
 #[test]
+fn expands_unquoted_here_documents_but_preserves_quoted_delimiters() {
+    let directory = temp_dir("here-document-expansion");
+    let expanded = directory.join("expanded.txt");
+    let literal = directory.join("literal.txt");
+    let command = format!(
+        "export MILI_HEREDOC_VALUE=expanded; cat <<EOF > {}\n$MILI_HEREDOC_VALUE\nEOF\ncat <<'EOF' > {}\n$MILI_HEREDOC_VALUE\nEOF",
+        expanded.display(),
+        literal.display()
+    );
+    let output = mx(&["-c", &command], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(&expanded).unwrap(), "expanded\n");
+    assert_eq!(
+        fs::read_to_string(&literal).unwrap(),
+        "$MILI_HEREDOC_VALUE\n"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn executes_case_patterns_from_command_line() {
     let output = mx(
         &[

@@ -1,3 +1,4 @@
+use crate::agent_manager::{self, AgentStore};
 use serde_json::{Value, json};
 use std::env;
 use std::fs;
@@ -34,14 +35,14 @@ fn socket_path() -> PathBuf {
     }
 }
 
-fn rpc(method: &str) -> Result<Value, String> {
+fn rpc(method: &str, params: Value) -> Result<Value, String> {
     let mut stream = UnixStream::connect(socket_path())
         .map_err(|e| format!("Agent Runtime is unavailable: {e}"))?;
     let request = json!({
         "jsonrpc": "2.0",
         "id": "mx-cli",
         "method": method,
-        "params": {}
+        "params": params
     });
     writeln!(stream, "{request}").map_err(|e| format!("Could not send request: {e}"))?;
     let mut reader = BufReader::new(stream);
@@ -61,11 +62,11 @@ fn rpc(method: &str) -> Result<Value, String> {
 }
 
 pub fn status() -> Result<Value, String> {
-    rpc("system.ping")
+    rpc("system.ping", json!({}))
 }
 
 pub fn agents() -> Result<Value, String> {
-    rpc("agent.list")
+    rpc("agent.list", json!({}))
 }
 
 pub fn start() -> Result<Value, String> {
@@ -94,7 +95,32 @@ pub fn start() -> Result<Value, String> {
 }
 
 pub fn stop() -> Result<Value, String> {
-    rpc("system.shutdown")
+    rpc("system.shutdown", json!({}))
+}
+
+pub fn spawn_agent(
+    name: &str,
+    workspace: &str,
+    executable: &str,
+    args: &[String],
+) -> Result<Value, String> {
+    rpc(
+        "agent.spawn",
+        json!({
+            "name": name,
+            "workspace": workspace,
+            "executable": executable,
+            "args": args
+        }),
+    )
+}
+
+pub fn stop_agent(id: &str) -> Result<Value, String> {
+    rpc("agent.stop", json!({"id": id}))
+}
+
+pub fn stop_all_agents() -> Result<Value, String> {
+    rpc("agent.stopAll", json!({}))
 }
 
 pub fn run() -> Result<(), String> {
@@ -120,11 +146,13 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Cannot configure runtime socket: {e}"))?;
 
     let running = Arc::new(AtomicBool::new(true));
+    let agents = agent_manager::new_store();
     while running.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
                 let running = Arc::clone(&running);
-                thread::spawn(move || handle_client(stream, running));
+                let agents = Arc::clone(&agents);
+                thread::spawn(move || handle_client(stream, running, agents));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(50));
@@ -140,7 +168,7 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn handle_client(stream: UnixStream, running: Arc<AtomicBool>) {
+fn handle_client(stream: UnixStream, running: Arc<AtomicBool>, agents: AgentStore) {
     let Ok(reader_stream) = stream.try_clone() else {
         return;
     };
@@ -167,7 +195,21 @@ fn handle_client(stream: UnixStream, running: Arc<AtomicBool>) {
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
         let result: Result<Value, (i64, String)> = match method {
             "system.ping" => Ok(json!({"state":"running","protocol":"json-rpc-2.0"})),
-            "agent.list" => Ok(json!({"agents":[],"count":0})),
+            "agent.list" => agent_manager::list(&agents).map_err(|e| (-32000, e)),
+            "agent.spawn" => agent_manager::spawn(&agents, &params),
+            "agent.get" => match params.get("id").and_then(Value::as_str) {
+                Some(id) if !id.trim().is_empty() => {
+                    agent_manager::get(&agents, id).map_err(|e| (-32004, e))
+                }
+                _ => Err((-32602, "agent.get requires params.id".into())),
+            },
+            "agent.stop" => match params.get("id").and_then(Value::as_str) {
+                Some(id) if !id.trim().is_empty() => {
+                    agent_manager::stop(&agents, id).map_err(|e| (-32004, e))
+                }
+                _ => Err((-32602, "agent.stop requires params.id".into())),
+            },
+            "agent.stopAll" => agent_manager::stop_all(&agents).map_err(|e| (-32000, e)),
             "memory.stats" => crate::memory::stats().map_err(|e| (-32000, e)),
             "memory.recall" => match params.get("query").and_then(Value::as_str) {
                 Some(query) if !query.trim().is_empty() => {
@@ -188,7 +230,9 @@ fn handle_client(stream: UnixStream, running: Arc<AtomicBool>) {
                 let content = params.get("content").and_then(Value::as_str).unwrap_or("");
                 crate::memory::remember(kind, title, content).map_err(|e| (-32602, e))
             }
-            "system.shutdown" => Ok(json!({"state":"stopping"})),
+            "system.shutdown" => agent_manager::stop_all(&agents)
+                .map(|stopped| json!({"state":"stopping","agents":stopped}))
+                .map_err(|e| (-32000, e)),
             _ => Err((-32601, "Method not found".into())),
         };
 

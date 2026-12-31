@@ -165,7 +165,20 @@ mx daemon stop
 
 The runtime uses JSON-RPC 2.0 over a local Unix socket. Implemented methods include system.ping, agent.list, memory.stats, memory.recall, memory.insights, memory.add, and system.shutdown.
 
-The runtime currently provides the transport and shared-memory boundary. It does not yet supervise or spawn independent agent processes, and it does not expose arbitrary shell execution.
+The runtime supervises local agent processes independently from the interactive shell. Spawn requests require an absolute executable path, a canonical existing workspace directory, and a separate argument array; shell-string evaluation is never used. The runtime tracks process IDs and lifecycle states and supports individual and stop-all termination. Agent processes receive a reduced environment that excludes inherited API tokens and other unapproved variables.
+
+Start an agent with:
+
+```bash
+mx daemon start
+mx agent spawn --name coder --workspace "$PWD" --exec /absolute/path/to/agent --arg --your-flag
+mx agent list
+mx agent stop <agent-id>
+mx agent stop-all
+mx daemon stop
+```
+
+The workspace is currently the process working directory, not an OS-enforced filesystem sandbox. Agents still run with the current user's operating-system permissions. Network restrictions, filesystem isolation, explicit secret grants, durable session recovery, and audit-log persistence remain future security work.
 
 ### MCP server
 

@@ -85,7 +85,11 @@ MCP exposes approved MILI tools to compatible clients. ACP integration provides 
 All methods below use the local per-user Unix socket and JSON-RPC 2.0.
 
 - `system.ping`: runtime health.
-- `agent.list`: registered agent list (currently empty; process supervision is not implemented).
+- `agent.list`: list registered agent processes and lifecycle state.
+- `agent.spawn`: start a process using an absolute executable path and an argv array.
+- `agent.get`: retrieve one registered process by ID.
+- `agent.stop`: terminate one process group.
+- `agent.stopAll`: terminate every running managed process.
 - `memory.stats`: local memory counters and enabled state.
 - `memory.recall`: search command events and stored memories. Requires `params.query`.
 - `memory.insights`: analyze repeated command patterns and return pending suggestions.
@@ -101,7 +105,9 @@ Example memory lookup:
       "params": { "query": "cargo build" }
     }
 
-These methods let local agents use the same memory store as the CLI. They do not expose arbitrary shell execution. The MCP stdio adapter is documented below; the ACP adapter is not yet implemented.
+These methods let local agents use the same memory store as the CLI. Agent launch never evaluates a shell command string: the executable and arguments are passed separately. The executable must be an absolute executable file, the workspace must resolve to an existing directory, and arguments are bounded. The child receives only a small allowlist of environment variables.
+
+The workspace is a working directory, not a filesystem sandbox. Child processes retain the operating-system permissions of the logged-in user. Network isolation, explicit capability grants, durable process recovery, and persistent audit logs are not implemented. The MCP stdio adapter is documented below; the ACP adapter is not yet implemented.
 
 
 ## MCP adapter (v0.1)

@@ -1,3 +1,4 @@
+mod agent_manager;
 mod devtools;
 mod memory;
 mod mcp;
@@ -62,6 +63,8 @@ fn help() {
     println!("  mx daemon start|status|stop   Manage the persistent Agent Runtime");
     println!("  mx agent list [--json]        List registered agents");
     println!("  mx agent status [--json]      Show Agent Runtime status");
+    println!("  mx agent spawn --name NAME --workspace DIR --exec ABS_PATH [--arg ARG...]");
+    println!("  mx agent stop ID | stop-all   Stop one or all managed agents");
     println!("  mx mcp serve                  Run the local MCP stdio server");
     println!();
     println!("MEMORY & INTELLIGENCE:");
@@ -226,54 +229,47 @@ fn project_analyze(json: bool) -> ExitCode {
 }
 
 fn agent_command(args: &[String], json: bool) -> ExitCode {
-    match args.first().map(String::as_str) {
-        Some("list") => {
-            let data = runtime::agents()
-                .unwrap_or_else(|_| serde_json::json!({"agents": [], "runtime": "stopped"}));
-            if json {
-                emit_json(true, &data.to_string(), None);
-            } else {
-                println!(
-                    "Agent Runtime: {}",
-                    data.get("runtime")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("running")
-                );
-                println!(
-                    "Registered agents: {}",
-                    data.get("count").and_then(|v| v.as_u64()).unwrap_or(0)
-                );
-            }
-            ExitCode::SUCCESS
+    let result = match args.first().map(String::as_str) {
+        Some("list") => runtime::agents(),
+        Some("status") => runtime::status(),
+        Some("spawn") => {
+            let name = option_value(args, "--name").unwrap_or_default();
+            let workspace = option_value(args, "--workspace").unwrap_or_default();
+            let executable = option_value(args, "--exec").unwrap_or_default();
+            let command_args = option_values(args, "--arg");
+            runtime::spawn_agent(&name, &workspace, &executable, &command_args)
         }
-        Some("status") => {
-            let data = runtime::status().unwrap_or_else(
-                |_| serde_json::json!({"state": "stopped", "protocol": "json-rpc-2.0"}),
-            );
-            if json {
-                emit_json(true, &data.to_string(), None);
-            } else {
-                println!(
-                    "Agent Runtime: {}",
-                    data.get("state")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown")
-                );
-                println!("Transport:     local Unix socket");
-            }
-            ExitCode::SUCCESS
-        }
+        Some("stop") => match args.get(1) {
+            Some(id) => runtime::stop_agent(id),
+            None => Err("Usage: mx agent stop <id>".into()),
+        },
+        Some("stop-all") => runtime::stop_all_agents(),
         _ => {
             if json {
-                emit_json(
-                    false,
-                    "null",
-                    Some("Supported agent commands: list, status"),
-                );
+                emit_json(false, "null", Some("Supported agent commands: list, status, spawn, stop, stop-all"));
             } else {
-                eprintln!("Usage: mx agent <list|status>");
+                eprintln!("Usage: mx agent <list|status|spawn|stop|stop-all>");
             }
-            ExitCode::from(2)
+            return ExitCode::from(2);
+        }
+    };
+
+    match result {
+        Ok(data) => {
+            if json {
+                emit_json(true, &data.to_string(), None);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&data).unwrap_or_default());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("MILI Agent: {error}");
+            }
+            ExitCode::from(1)
         }
     }
 }
@@ -333,6 +329,13 @@ fn option_value(args: &[String], name: &str) -> Option<String> {
         .position(|arg| arg == name)
         .and_then(|index| args.get(index + 1))
         .cloned()
+}
+
+fn option_values(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|pair| pair[0] == name)
+        .map(|pair| pair[1].clone())
+        .collect()
 }
 
 fn memory_command(args: &[String], json_output: bool) -> ExitCode {

@@ -31,3 +31,8 @@ The Agent Runtime is a separate per-user process managed independently from Zsh.
 ## Consequences
 
 The runtime can survive shell restarts and can serve multiple clients. It adds a local IPC boundary and therefore requires socket ownership and permissions, request validation, and protocol versioning.
+
+
+## Implementation status (2026-12-31)
+
+The first process-supervision slice is implemented: spawn/list/get/stop/stop-all over the per-user JSON-RPC socket, process-group termination, bounded argv, absolute executable validation, canonical workspace validation, and a reduced child environment. This is process lifecycle management, not a security sandbox. Filesystem/network capability enforcement, persistent audit records, and restart recovery remain open.

@@ -61,6 +61,7 @@ pub enum TokenKind {
     RedirectOut,
     RedirectAppend,
     RedirectErr,
+    RedirectErrToStdout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +293,13 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
                 i += 1;
                 Some(TokenKind::RedirectOut)
             }
+            '2' if chars.get(i + 1).is_some_and(|(_, c)| *c == '>')
+                && chars.get(i + 2).is_some_and(|(_, c)| *c == '&')
+                && chars.get(i + 3).is_some_and(|(_, c)| *c == '1') =>
+            {
+                i += 4;
+                Some(TokenKind::RedirectErrToStdout)
+            }
             '2' if chars.get(i + 1).is_some_and(|(_, c)| *c == '>') => {
                 i += 2;
                 Some(TokenKind::RedirectErr)
@@ -459,6 +467,7 @@ pub enum RedirectionKind {
     Stdout,
     StdoutAppend,
     Stderr,
+    StderrToStdout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -975,6 +984,15 @@ impl Parser<'_> {
                     };
                     redirect.here_doc_body = Some(body);
                 }
+                Some(TokenKind::RedirectErrToStdout) => {
+                    self.take();
+                    redirects.push(Redirection {
+                        kind: RedirectionKind::StderrToStdout,
+                        target: Word::default(),
+                        here_doc_body: None,
+                        here_doc_expand: false,
+                    });
+                }
                 Some(TokenKind::RedirectIn)
                 | Some(TokenKind::RedirectOut)
                 | Some(TokenKind::RedirectAppend)
@@ -1094,7 +1112,7 @@ mod tests {
 
     #[test]
     fn lexer_recognizes_shell_operators() {
-        let tokens = lex("a | b && c || d ; e & >out >>log <in 2>err").unwrap();
+        let tokens = lex("a | b && c || d ; e & >out >>log <in 2>err 2>&1").unwrap();
         let kinds: Vec<_> = tokens.into_iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
@@ -1117,6 +1135,7 @@ mod tests {
                 TokenKind::Word(word("in")),
                 TokenKind::RedirectErr,
                 TokenKind::Word(word("err")),
+                TokenKind::RedirectErrToStdout,
             ]
         );
     }

@@ -281,6 +281,31 @@ fn performs_variable_expansion_field_splitting_and_command_substitution() {
 }
 
 #[test]
+fn merges_stderr_into_redirected_stdout() {
+    let directory = temp_dir("stderr-stdout-dup");
+    let file = directory.join("combined.txt");
+    let command = format!(
+        "sh -c 'printf out; printf err >&2' > {} 2>&1",
+        file.display()
+    );
+    let output = mx(&["-c", &command], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "outerr");
+    fs::remove_dir_all(directory).unwrap();
+
+    let output = mx(
+        &["-c", "sh -c 'printf out; printf err >&2' 2>&1 | tr a-z A-Z"],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "OUTERR");
+}
+
+#[test]
 fn performs_output_redirection_and_append() {
     let directory = temp_dir("redirect");
     let file = directory.join("output.txt");

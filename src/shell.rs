@@ -1115,7 +1115,15 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
         }
 
         let mut here_doc_body: Option<String> = None;
+        let mut stderr_to_stdout = false;
         for redirect in &parsed.redirects {
+            if redirect.kind == language::RedirectionKind::StderrToStdout {
+                stderr_to_stdout = true;
+                continue;
+            }
+            if redirect.kind == language::RedirectionKind::Stderr {
+                stderr_to_stdout = false;
+            }
             let target = expand_word(&redirect.target);
             let opened = match redirect.kind {
                 language::RedirectionKind::Stdin => File::open(&target).map(Stdio::from),
@@ -1134,6 +1142,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                     open_output(&target, true).map(Stdio::from)
                 }
                 language::RedirectionKind::Stderr => open_output(&target, false).map(Stdio::from),
+                language::RedirectionKind::StderrToStdout => unreachable!(),
             };
             match opened {
                 Ok(stream) => match redirect.kind {
@@ -1146,6 +1155,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                     language::RedirectionKind::Stderr => {
                         command.stderr(stream);
                     }
+                    language::RedirectionKind::StderrToStdout => unreachable!(),
                 },
                 Err(error) => {
                     eprintln!("mx: {target}: {error}");
@@ -1157,21 +1167,25 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             }
         }
 
-        if !embedded_background {
-            let target_group = process_group.as_raw();
-            // Each pipeline is isolated in its own process group. This allows Ctrl+C
-            // and terminal foreground ownership to target the child pipeline only.
-            unsafe {
-                command.pre_exec(move || {
+        let target_group = (!embedded_background).then_some(process_group.as_raw());
+        // Each foreground pipeline is isolated in its own process group. Descriptor
+        // duplication runs after Command has installed the child's stdio handles.
+        unsafe {
+            command.pre_exec(move || {
+                if let Some(target_group) = target_group {
                     let target = if target_group == 0 {
                         Pid::from_raw(0)
                     } else {
                         Pid::from_raw(target_group)
                     };
                     setpgid(Pid::from_raw(0), target).map_err(io::Error::from)?;
-                    Ok(())
-                });
-            }
+                }
+                if stderr_to_stdout {
+                    let stdout = std::os::fd::BorrowedFd::borrow_raw(1);
+                    nix::unistd::dup2_stderr(stdout).map_err(io::Error::from)?;
+                }
+                Ok(())
+            });
         }
 
         match command.spawn() {
@@ -1771,6 +1785,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "second:2");
         let _ = std::fs::remove_file(path);
         assert_eq!(run_command_code("return 3"), 2);
+    }
+
+    #[test]
+    fn stderr_can_be_duplicated_to_stdout_for_files_and_pipelines() {
+        let path = std::env::temp_dir().join(format!("mili-dup-{}.txt", std::process::id()));
+        let script = format!(
+            "sh -c 'printf out; printf err >&2' > {path} 2>&1",
+            path = path.display()
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "outerr");
+        let _ = std::fs::remove_file(path);
+        assert_eq!(
+            run_command_code("sh -c 'printf out; printf err >&2' 2>&1 | tr a-z A-Z"),
+            0
+        );
     }
 
     #[test]

@@ -145,16 +145,26 @@ The built-in catalog remains auditable. External GitHub/local manifest ingestion
 
 ## Login-shell migration checklist
 
-Do not change the account's login shell yet. Before doing so, MILI still needs:
+The first login-shell runtime milestone is implemented and live-tested, but do not change the account's login shell yet.
 
-1. Broader POSIX/Bash compatibility tests and a documented compatibility profile.
+Completed:
+- Login invocation detection through a leading-dash argv[0] and explicit mx --login.
+- Interactive default entry through mx; the split-pane workspace remains available through mx ui.
+- POSIX login profile loading through /bin/sh -lc, including /etc/profile, ~/.profile, exported environment, and working-directory changes.
+- MILI-specific startup order: ~/.config/mili/loginrc, then ~/.config/mili/milirc for interactive sessions.
+- Non-interactive login command execution (-c) and script input through stdin.
+- Live PTY checks for Ctrl+C, Ctrl+Z, jobs, bg, fg, and terminal return.
+- Automated coverage for login argv[0], profile environment import, loginrc ordering, and non-TTY guards.
+
+Still required:
+1. Broader POSIX/Bash compatibility, especially compound commands (if, for, while, case), functions, here-documents, and descriptor duplication.
 2. A security audit for expansion, command substitution, file redirections, and script execution.
-3. SSH, login/non-login, non-interactive, and system-tool compatibility tests.
-4. Robust signal and terminal restoration tests across abnormal exits.
-5. A stable install/uninstall path and a tested recovery procedure.
+3. Real SSH login and remote-command tests, plus compatibility checks for system tools that invoke the user's shell.
+4. Signal and terminal restoration tests for crashes, forced termination, and abnormal child-process exits.
+5. A stable install/uninstall path, /etc/shells registration, backup, and tested recovery procedure.
 6. A release candidate and user acceptance testing.
 
-The current workspace and shell are installed as opt-in commands. The user's existing Zsh login shell is not modified.
+MILI is installed as an executable and can be launched with mx, but the account's login shell remains Zsh. No /etc/shells, passwd, or chsh setting has been changed.
 
 
 ## Structured workflows

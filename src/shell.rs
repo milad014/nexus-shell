@@ -1031,6 +1031,14 @@ fn execute_for_clause(clause: &language::ForClause) -> i32 {
     status
 }
 
+fn execute_while_clause(clause: &language::WhileClause) -> i32 {
+    let mut status = 0;
+    while execute_script(&clause.condition) == 0 {
+        status = execute_script(&clause.body);
+    }
+    status
+}
+
 fn execute_script(script: &language::Script) -> i32 {
     let mut status = 0;
     for item in &script.items {
@@ -1054,6 +1062,13 @@ fn execute_script(script: &language::Script) -> i32 {
                     spawn_background_list(item)
                 } else {
                     execute_for_clause(clause)
+                }
+            }
+            language::CommandNode::While(clause) => {
+                if item.background {
+                    spawn_background_list(item)
+                } else {
+                    execute_while_clause(clause)
                 }
             }
         };
@@ -1377,6 +1392,16 @@ mod tests {
         assert_eq!(run_command_code(&script), 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "selected");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn while_loop_rechecks_condition_and_stops_when_it_becomes_false() {
+        let path = std::env::temp_dir().join(format!("mili-while-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        std::fs::write(&path, "ready").unwrap();
+        let script = format!("while test -e {path}; do rm {path}; done", path = path_text);
+        assert_eq!(run_command_code(&script), 0);
+        assert!(!path.exists());
     }
 
     #[test]

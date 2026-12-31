@@ -400,6 +400,7 @@ pub enum CommandNode {
     AndOr(AndOr),
     If(IfClause),
     For(ForClause),
+    While(WhileClause),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,6 +415,12 @@ pub struct IfClause {
 pub struct ForClause {
     pub variable: String,
     pub words: Vec<Word>,
+    pub body: Script,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhileClause {
+    pub condition: Script,
     pub body: Script,
 }
 
@@ -502,6 +509,8 @@ impl Parser<'_> {
                 CommandNode::If(self.parse_if_clause()?)
             } else if self.is_keyword("for") {
                 CommandNode::For(self.parse_for_clause()?)
+            } else if self.is_keyword("while") {
+                CommandNode::While(self.parse_while_clause()?)
             } else {
                 CommandNode::AndOr(self.parse_and_or()?)
             };
@@ -595,6 +604,20 @@ impl Parser<'_> {
             words,
             body,
         })
+    }
+
+    fn parse_while_clause(&mut self) -> Result<WhileClause, SyntaxError> {
+        self.expect_keyword("while")?;
+        self.skip_separators();
+        let condition = self.parse_script_until(&["do"])?;
+        if condition.items.is_empty() {
+            return Err(self.error_here("expected a condition before 'do'"));
+        }
+        self.expect_keyword("do")?;
+        self.skip_separators();
+        let body = self.parse_script_until(&["done"])?;
+        self.expect_keyword("done")?;
+        Ok(WhileClause { condition, body })
     }
 
     fn parse_if_clause(&mut self) -> Result<IfClause, SyntaxError> {
@@ -942,6 +965,18 @@ mod tests {
 
         let quoted = parse("echo 'if'").unwrap();
         assert!(matches!(quoted.items[0].command, CommandNode::AndOr(_)));
+    }
+
+    #[test]
+    fn parser_builds_while_loop_with_multiline_condition_and_body() {
+        let script = parse("while test $count -lt 3; do\n echo tick\n done").unwrap();
+        let CommandNode::While(clause) = &script.items[0].command else {
+            panic!("expected while clause");
+        };
+        assert_eq!(clause.condition.items.len(), 1);
+        assert_eq!(clause.body.items.len(), 1);
+        assert!(parse("while; do echo no; done").is_err());
+        assert!(parse("while true; do echo missing-done").is_err());
     }
 
     #[test]

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5
+
+- Preserve completed background job exit statuses so wait can retrieve them after jobs.
+- Keep completed jobs available until explicitly consumed by wait.
+- Add regression coverage for completed-job status retention.
+
 ## 0.6.4
 
 - Track the real child PID for background compound command lists.

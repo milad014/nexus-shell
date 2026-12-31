@@ -548,7 +548,6 @@ fn builtin(args: &[String]) -> Option<i32> {
                 };
                 println!("[{}] {state}", job.id);
             }
-            running.retain(|job| !job.pids.is_empty());
             Some(0)
         }
         "wait" => Some(wait_jobs(&args[1..])),
@@ -567,6 +566,7 @@ struct Job {
     pgid: Pid,
     pids: Vec<Pid>,
     stopped: bool,
+    status: i32,
 }
 
 fn last_status() -> i32 {
@@ -651,14 +651,24 @@ fn wait_foreground(pgid: Pid, pids: &mut Vec<Pid>) -> (i32, bool) {
 }
 
 fn refresh_job(job: &mut Job) {
+    let last_pid = job.pids.last().copied();
     let mut completed = Vec::new();
     for pid in &job.pids {
         match waitpid(
             *pid,
             Some(WaitPidFlag::WNOHANG | WaitPidFlag::WUNTRACED | WaitPidFlag::WCONTINUED),
         ) {
-            Ok(WaitStatus::Exited(_, _)) | Ok(WaitStatus::Signaled(_, _, _)) => {
-                completed.push(*pid)
+            Ok(WaitStatus::Exited(pid, code)) => {
+                if Some(pid) == last_pid {
+                    job.status = code;
+                }
+                completed.push(pid)
+            }
+            Ok(WaitStatus::Signaled(pid, signal, _)) => {
+                if Some(pid) == last_pid {
+                    job.status = 128 + signal as i32;
+                }
+                completed.push(pid)
             }
             Ok(WaitStatus::Stopped(_, _)) => job.stopped = true,
             Ok(WaitStatus::Continued(_)) => job.stopped = false,
@@ -709,8 +719,12 @@ fn wait_jobs(operands: &[String]) -> i32 {
             continue;
         };
         let mut job = running.remove(index);
-        if operand.starts_with('%') {
+        if job.pids.is_empty() {
+            status = job.status;
+        } else if operand.starts_with('%') {
             let (result, stopped) = wait_foreground(job.pgid, &mut job.pids);
+            job.status = result;
+            job.status = result;
             status = result;
             if stopped {
                 job.stopped = true;
@@ -727,6 +741,7 @@ fn wait_jobs(operands: &[String]) -> i32 {
                     Err(_) => break (127, false),
                 }
             };
+            job.status = result;
             status = result;
             if stopped {
                 job.stopped = true;
@@ -1753,6 +1768,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             pgid: process_group,
             pids: child_pids,
             stopped: false,
+            status: 0,
         });
         return 0;
     }
@@ -1775,6 +1791,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             pgid: process_group,
             pids: child_pids,
             stopped: true,
+            status,
         });
     }
     status
@@ -1818,6 +1835,7 @@ fn spawn_background_list(item: &language::ListItem) -> i32 {
                     pgid: Pid::from_raw(child.id() as i32),
                     pids: vec![Pid::from_raw(child.id() as i32)],
                     stopped: false,
+                    status: 0,
                 });
             drop(child);
             0

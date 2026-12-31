@@ -1227,3 +1227,25 @@ fn wait_reports_actual_stop_signal() {
         output
     );
 }
+
+#[test]
+fn wait_job_spec_preserves_exit_status_after_jobs_reaps_child() {
+    let output = mx(
+        &[
+            "-c",
+            "sh -c 'exit 9' & sleep 0.05; jobs; wait %1; printf '%s' $?",
+        ],
+        None,
+    );
+    assert!(output.status.success(), "{:?}", output);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("[1] done"),
+        "{:?}",
+        output
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with('9'),
+        "{:?}",
+        output
+    );
+}

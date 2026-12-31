@@ -169,10 +169,13 @@ impl Helper for MiliHelper {}
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BREAK_STATUS: i32 = 254;
 const CONTINUE_STATUS: i32 = 253;
+const RETURN_STATUS: i32 = 252;
 
 thread_local! {
     static LOOP_DEPTH: Cell<usize> = const { Cell::new(0) };
     static POSITIONAL_ARGS: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FUNCTION_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static FUNCTION_RETURN_CODE: Cell<i32> = const { Cell::new(0) };
 }
 
 static FUNCTIONS: OnceLock<Mutex<HashMap<String, language::Script>>> = OnceLock::new();
@@ -188,11 +191,17 @@ fn execute_function(name: &str, args: &[String]) -> Option<i32> {
         .get(name)
         .cloned()?;
     POSITIONAL_ARGS.with(|stack| stack.borrow_mut().push(args.to_vec()));
+    FUNCTION_DEPTH.with(|depth| depth.set(depth.get() + 1));
     let status = execute_script(&body);
+    FUNCTION_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     POSITIONAL_ARGS.with(|stack| {
         stack.borrow_mut().pop();
     });
-    Some(status)
+    Some(if status == RETURN_STATUS {
+        FUNCTION_RETURN_CODE.with(Cell::get)
+    } else {
+        status
+    })
 }
 
 fn in_loop() -> bool {
@@ -242,10 +251,58 @@ fn builtin(args: &[String]) -> Option<i32> {
                 Some(CONTINUE_STATUS)
             }
         }
+        "return" => {
+            if FUNCTION_DEPTH.with(|depth| depth.get()) == 0 || args.len() > 2 {
+                eprintln!("mx: return: only valid inside a function (optional status 0-255)");
+                Some(2)
+            } else {
+                let code = args.get(1).map_or(Ok(0), |value| value.parse::<i32>());
+                match code {
+                    Ok(code) if (0..=255).contains(&code) => {
+                        FUNCTION_RETURN_CODE.with(|result| result.set(code));
+                        Some(RETURN_STATUS)
+                    }
+                    _ => {
+                        eprintln!("mx: return: status must be an integer from 0 to 255");
+                        Some(2)
+                    }
+                }
+            }
+        }
+        "shift" => {
+            if args.len() > 2 {
+                eprintln!("mx: shift: expected at most one count");
+                Some(2)
+            } else {
+                let count = args
+                    .get(1)
+                    .map_or(Ok(1usize), |value| value.parse::<usize>());
+                match count {
+                    Ok(count) => POSITIONAL_ARGS.with(|stack| {
+                        let mut stack = stack.borrow_mut();
+                        let Some(values) = stack.last_mut() else {
+                            eprintln!("mx: shift: only valid inside a function");
+                            return Some(2);
+                        };
+                        if count > values.len() {
+                            eprintln!("mx: shift: count exceeds positional parameter count");
+                            Some(1)
+                        } else {
+                            values.drain(..count);
+                            Some(0)
+                        }
+                    }),
+                    Err(_) => {
+                        eprintln!("mx: shift: count must be a non-negative integer");
+                        Some(2)
+                    }
+                }
+            }
+        }
         "help" => {
             println!("MILI Shell {VERSION} — experimental preview");
             println!(
-                "Builtins: cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, break, continue, help, exit"
+                "Builtins: cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, exit"
             );
             println!("Operators: |, &&, ||, ;, &, <, >, >>, 2>");
             println!("Expansion: $NAME, ${{NAME}}, $?, $$, and leading ~.");
@@ -1205,7 +1262,7 @@ fn execute_script(script: &language::Script) -> i32 {
                 0
             }
         };
-        if matches!(status, BREAK_STATUS | CONTINUE_STATUS) {
+        if matches!(status, BREAK_STATUS | CONTINUE_STATUS | RETURN_STATUS) {
             return status;
         }
         set_last_status(status);
@@ -1541,6 +1598,21 @@ mod tests {
         assert_eq!(run_command_code(&script), 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello:world:2");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn function_return_and_shift_update_the_call_frame() {
+        let path =
+            std::env::temp_dir().join(format!("mili-function-control-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "report() {{ shift; printf '%s:%s' $1 $# > {path}; return 7; printf unreachable >> {path}; }}; report first second third",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 7);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second:2");
+        let _ = std::fs::remove_file(path);
+        assert_eq!(run_command_code("return 3"), 2);
     }
 
     #[test]

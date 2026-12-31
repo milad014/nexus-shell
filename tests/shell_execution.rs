@@ -1145,3 +1145,10 @@ fn redirect_only_pipeline_stages_create_files() {
     assert_eq!(fs::read_to_string(dir.join("second")).unwrap(), "");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn wait_without_operands_succeeds_after_failing_background_job() {
+    let output = mx(&["-c", "false & wait; printf '%s' $?"], None);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with('0'));
+}

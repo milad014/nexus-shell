@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- Correct wait-without-operands exit status and retain stopped jobs rather than resuming them automatically.
+- Add regression coverage for failing background jobs.
+
 ## 0.5.2
 
 - Support redirection-only pipeline stages without attempting to launch an external command.

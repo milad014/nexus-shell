@@ -673,18 +673,18 @@ fn refresh_job(job: &mut Job) {
 
 fn wait_all_jobs() -> i32 {
     let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
-    let mut status = 0;
+    let mut stopped_jobs = Vec::new();
     for mut job in running.drain(..) {
-        let _ = signal::killpg(job.pgid, Signal::SIGCONT);
-        let (exit, stopped) = wait_foreground(job.pgid, &mut job.pids);
-        status = exit;
+        let (status, stopped) = wait_foreground(job.pgid, &mut job.pids);
         if stopped {
-            println!("[{}] stopped", job.id);
-        } else {
-            println!("[{}] finished ({status})", job.id);
+            job.stopped = true;
+            eprintln!("[{}] stopped ({status})", job.id);
+            stopped_jobs.push(job);
         }
     }
-    status
+    running.extend(stopped_jobs);
+    // Waiting for all known children succeeds even when a child exits nonzero.
+    0
 }
 
 fn foreground_job(job_id: Option<u32>) -> i32 {

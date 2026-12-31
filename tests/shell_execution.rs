@@ -155,6 +155,26 @@ fn executes_while_loops_and_loop_control_from_command_line() {
 }
 
 #[test]
+fn functions_iterate_implicit_positional_parameters() {
+    let output = mx(
+        &[
+            "-c",
+            "collect() { for item; do printf '<%s>' $item; done; printf '|'; printf '<%s>' \"$@\"; }; collect alpha beta",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "<alpha><beta>|<alpha><beta>"
+    );
+}
+
+#[test]
 fn shell_function_return_and_shift_work_in_cli_mode() {
     let output = mx(
         &[

@@ -916,6 +916,12 @@ fn expand_text(text: &str) -> String {
 }
 
 fn expand_word_fields(word: &language::Word) -> Vec<String> {
+    if word.parts.len() == 1
+        && word.parts[0].quote == language::QuoteMode::Double
+        && word.parts[0].text == "$@"
+    {
+        return POSITIONAL_ARGS.with(|stack| stack.borrow().last().cloned().unwrap_or_default());
+    }
     let mut fields = vec![String::new()];
     let mut preserve_empty = false;
 
@@ -1332,11 +1338,15 @@ fn execute_if_clause(clause: &language::IfClause) -> i32 {
 }
 
 fn execute_for_clause(clause: &language::ForClause) -> i32 {
-    let values = clause
-        .words
-        .iter()
-        .flat_map(expand_word_fields)
-        .collect::<Vec<_>>();
+    let values = if clause.implicit_positional_args {
+        POSITIONAL_ARGS.with(|stack| stack.borrow().last().cloned().unwrap_or_default())
+    } else {
+        clause
+            .words
+            .iter()
+            .flat_map(expand_word_fields)
+            .collect::<Vec<_>>()
+    };
     let mut status = 0;
     for value in values {
         // SAFETY: the shell executor mutates its process environment on one thread.
@@ -1845,6 +1855,22 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "hello\nworld\ndone"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn functions_support_implicit_for_iteration_and_quoted_at_arguments() {
+        let path =
+            std::env::temp_dir().join(format!("mili-positional-for-{}.txt", std::process::id()));
+        let script = format!(
+            "collect() {{ for item; do printf '<%s>' $item >> {path}; done; printf '|'; printf '<%s>' \"$@\" >> {path}; }}; collect alpha beta",
+            path = path.display()
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "<alpha><beta><alpha><beta>"
         );
         let _ = std::fs::remove_file(path);
     }

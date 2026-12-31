@@ -533,6 +533,7 @@ pub struct IfClause {
 pub struct ForClause {
     pub variable: String,
     pub words: Vec<Word>,
+    pub implicit_positional_args: bool,
     pub body: Script,
 }
 
@@ -742,31 +743,35 @@ impl Parser<'_> {
         }
 
         self.skip_separators();
-        if !self.is_keyword("in") {
-            return Err(self.error_here("expected 'in' and an explicit word list in for loop"));
-        }
-        self.take();
-
+        let implicit_positional_args = self.is_keyword("do");
         let mut words = Vec::new();
-        while !matches!(self.peek(), Some(TokenKind::Semicolon)) && self.peek().is_some() {
-            match self.take() {
-                Some(Token {
-                    kind: TokenKind::Word(word),
-                    ..
-                }) => words.push(word),
-                Some(token) => {
-                    return Err(syntax_error(
-                        "expected words before 'do' in for loop",
-                        token.offset,
-                    ));
-                }
-                None => break,
+        if !implicit_positional_args {
+            if !self.is_keyword("in") {
+                return Err(self.error_here(
+                    "expected 'in' with a word list, or 'do' to iterate positional arguments",
+                ));
             }
+            self.take();
+            while !matches!(self.peek(), Some(TokenKind::Semicolon)) && self.peek().is_some() {
+                match self.take() {
+                    Some(Token {
+                        kind: TokenKind::Word(word),
+                        ..
+                    }) => words.push(word),
+                    Some(token) => {
+                        return Err(syntax_error(
+                            "expected words before 'do' in for loop",
+                            token.offset,
+                        ));
+                    }
+                    None => break,
+                }
+            }
+            if !matches!(self.peek(), Some(TokenKind::Semicolon)) {
+                return Err(self.error_here("expected ';' or newline before 'do'"));
+            }
+            self.skip_separators();
         }
-        if !matches!(self.peek(), Some(TokenKind::Semicolon)) {
-            return Err(self.error_here("expected ';' or newline before 'do'"));
-        }
-        self.skip_separators();
         self.expect_keyword("do")?;
         self.skip_separators();
         let body = self.parse_script_until(&["done"])?;
@@ -775,6 +780,7 @@ impl Parser<'_> {
         Ok(ForClause {
             variable,
             words,
+            implicit_positional_args,
             body,
         })
     }
@@ -1423,6 +1429,16 @@ mod tests {
         );
         assert_eq!(clause.arms[2].patterns[0].literal(), "*");
         assert!(parse("case value in text) echo missing-esac").is_err());
+    }
+
+    #[test]
+    fn parser_supports_implicit_positional_for_loop() {
+        let script = parse("for item; do echo $item; done").unwrap();
+        let CommandNode::For(clause) = &script.items[0].command else {
+            panic!("expected for clause");
+        };
+        assert!(clause.implicit_positional_args);
+        assert!(clause.words.is_empty());
     }
 
     #[test]

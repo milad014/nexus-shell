@@ -11,6 +11,7 @@ use rustyline::validate::Validator;
 use rustyline::{Context, Editor, Helper};
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -171,6 +172,27 @@ const CONTINUE_STATUS: i32 = 253;
 
 thread_local! {
     static LOOP_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static POSITIONAL_ARGS: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+static FUNCTIONS: OnceLock<Mutex<HashMap<String, language::Script>>> = OnceLock::new();
+
+fn functions() -> &'static Mutex<HashMap<String, language::Script>> {
+    FUNCTIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn execute_function(name: &str, args: &[String]) -> Option<i32> {
+    let body = functions()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(name)
+        .cloned()?;
+    POSITIONAL_ARGS.with(|stack| stack.borrow_mut().push(args.to_vec()));
+    let status = execute_script(&body);
+    POSITIONAL_ARGS.with(|stack| {
+        stack.borrow_mut().pop();
+    });
+    Some(status)
 }
 
 fn in_loop() -> bool {
@@ -627,6 +649,33 @@ fn expand_text(text: &str) -> String {
             index = end + 1;
             continue;
         }
+        if chars.get(index + 1) == Some(&'#') {
+            let count = POSITIONAL_ARGS.with(|stack| stack.borrow().last().map_or(0, Vec::len));
+            result.push_str(&count.to_string());
+            index += 2;
+            continue;
+        }
+        if matches!(chars.get(index + 1), Some('@' | '*')) {
+            let values =
+                POSITIONAL_ARGS.with(|stack| stack.borrow().last().cloned().unwrap_or_default());
+            result.push_str(&values.join(" "));
+            index += 2;
+            continue;
+        }
+        if chars.get(index + 1).is_some_and(|ch| ch.is_ascii_digit()) {
+            let position = chars[index + 1].to_digit(10).unwrap_or(0) as usize;
+            let value = POSITIONAL_ARGS.with(|stack| {
+                stack
+                    .borrow()
+                    .last()
+                    .and_then(|values| values.get(position.saturating_sub(1)))
+                    .cloned()
+                    .unwrap_or_default()
+            });
+            result.push_str(&value);
+            index += 2;
+            continue;
+        }
         if chars.get(index + 1) == Some(&'{')
             && let Some(end) = chars[index + 2..].iter().position(|ch| *ch == '}')
         {
@@ -803,6 +852,11 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                 }
             }
             return 0;
+        }
+        if pipeline.commands[0].redirects.is_empty()
+            && let Some(status) = execute_function(&command_words[0], &command_words[1..])
+        {
+            return status;
         }
         if pipeline.commands[0].redirects.is_empty()
             && let Some(status) = builtin(command_words)
@@ -1143,6 +1197,13 @@ fn execute_script(script: &language::Script) -> i32 {
                     execute_case_clause(clause)
                 }
             }
+            language::CommandNode::FunctionDefinition(function) => {
+                functions()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(function.name.clone(), function.body.clone());
+                0
+            }
         };
         if matches!(status, BREAK_STATUS | CONTINUE_STATUS) {
             return status;
@@ -1466,6 +1527,19 @@ mod tests {
         );
         assert_eq!(run_command_code(&script), 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "selected");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn shell_functions_execute_with_positional_arguments_and_return_status() {
+        let path = std::env::temp_dir().join(format!("mili-function-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "greet() {{ printf '%s:%s:%s' $1 $2 $# > {path}; }}; greet hello world",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello:world:2");
         let _ = std::fs::remove_file(path);
     }
 

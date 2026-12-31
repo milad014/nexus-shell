@@ -12,7 +12,7 @@ A shell must preserve quote provenance and operator boundaries. Splitting comman
 The shell is separated into four stages:
 
 1. Lexer: produces typed tokens, preserves quote provenance, and reports byte-offset syntax errors.
-2. Parser: builds a typed AST for scripts, conditional lists, negated pipelines, commands, words, and redirections.
+2. Parser: builds a typed AST for scripts, conditional lists, negated pipelines, if/for/while/case clauses, function definitions, commands, words, and redirections.
 3. Expansion: handles environment variables, command substitution, leading tilde, unquoted field splitting, and unquoted filename patterns.
 4. Executor: runs commands and pipelines, applies redirections, evaluates conditional lists, and manages background process groups.
 
@@ -50,7 +50,7 @@ Each foreground pipeline is placed in a process group. MILI transfers terminal f
 
 ## Known limitations
 
-if/then/elif/else/fi and explicit-word-list for loops are supported as standalone list items. for loops do not yet support implicit positional parameters, break, or continue. while/case loops, functions, arrays, subshells, here-documents, process substitution, arithmetic expansion, parameter modifiers, file-descriptor duplication, full IFS semantics, and compound commands embedded in pipelines or conditional lists remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
+if/then/elif/else/fi, explicit-word-list for loops, while loops, case/esac selection, and POSIX-style function definitions are supported as standalone list items. for loops do not yet support implicit positional parameters or numbered break/continue levels. Function `$@` and `$*` currently join positional arguments with spaces. Arrays, subshells, here-documents, process substitution, arithmetic expansion, parameter modifiers, file-descriptor duplication, full IFS semantics, and compound commands embedded in pipelines or conditional lists remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
 
 ## Consequences
 

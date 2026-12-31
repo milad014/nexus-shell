@@ -2,6 +2,9 @@
 
 ## 0.3.0
 
+- Extend the shell grammar with `while` loops, `break`, `continue`, and `case`/`esac` pattern selection.
+- Add POSIX-style shell function definitions with positional arguments.
+- Expand shell parser, runtime, and CLI integration coverage.
 - Add offline Persian speech-to-text powered by TinyASR.
 - Add verified model installation with pinned Hugging Face revision and SHA-256 checks.
 - Add microphone capture through ALSA arecord.

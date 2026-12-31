@@ -50,7 +50,10 @@ pub enum TokenKind {
     OrIf,
     Semicolon,
     DoubleSemicolon,
+    LeftParen,
     RightParen,
+    LeftBrace,
+    RightBrace,
     Ampersand,
     RedirectIn,
     RedirectOut,
@@ -211,9 +214,21 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
                 i += 1;
                 Some(TokenKind::Semicolon)
             }
+            '(' => {
+                i += 1;
+                Some(TokenKind::LeftParen)
+            }
             ')' => {
                 i += 1;
                 Some(TokenKind::RightParen)
+            }
+            '{' => {
+                i += 1;
+                Some(TokenKind::LeftBrace)
+            }
+            '}' => {
+                i += 1;
+                Some(TokenKind::RightBrace)
             }
             '<' => {
                 i += 1;
@@ -242,7 +257,9 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
         let mut consumed = false;
         while i < chars.len() {
             let (word_offset, current) = chars[i];
-            if current.is_whitespace() || matches!(current, '|' | '&' | ';' | ')' | '<' | '>') {
+            if current.is_whitespace()
+                || matches!(current, '|' | '&' | ';' | '(' | ')' | '{' | '}' | '<' | '>')
+            {
                 break;
             }
             if current as u32 == 96 {
@@ -412,6 +429,7 @@ pub enum CommandNode {
     For(ForClause),
     While(WhileClause),
     Case(CaseClause),
+    FunctionDefinition(FunctionDefinition),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -444,6 +462,12 @@ pub struct CaseClause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseArm {
     pub patterns: Vec<Word>,
+    pub body: Script,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionDefinition {
+    pub name: String,
     pub body: Script,
 }
 
@@ -512,20 +536,32 @@ impl Parser<'_> {
     }
 
     fn parse_script(&mut self) -> Result<Script, SyntaxError> {
-        self.parse_script_until(&[])
+        let script = self.parse_script_until(&[])?;
+        if self.peek().is_some() {
+            return Err(self.error_here("unexpected closing compound-command delimiter"));
+        }
+        Ok(script)
     }
 
     fn parse_script_until(&mut self, stop_words: &[&str]) -> Result<Script, SyntaxError> {
         let mut script = Script::default();
         while self.peek().is_some() {
             if stop_words.iter().any(|word| self.is_keyword(word))
-                || matches!(self.peek(), Some(TokenKind::DoubleSemicolon))
+                || matches!(
+                    self.peek(),
+                    Some(TokenKind::DoubleSemicolon | TokenKind::RightBrace)
+                )
             {
                 break;
             }
             if matches!(
                 self.peek(),
-                Some(TokenKind::Semicolon | TokenKind::DoubleSemicolon | TokenKind::Ampersand)
+                Some(
+                    TokenKind::Semicolon
+                        | TokenKind::DoubleSemicolon
+                        | TokenKind::Ampersand
+                        | TokenKind::RightBrace
+                )
             ) {
                 return Err(self.error_here("unexpected command separator"));
             }
@@ -538,6 +574,8 @@ impl Parser<'_> {
                 CommandNode::While(self.parse_while_clause()?)
             } else if self.is_keyword("case") {
                 CommandNode::Case(self.parse_case_clause()?)
+            } else if self.is_function_definition() {
+                CommandNode::FunctionDefinition(self.parse_function_definition()?)
             } else {
                 CommandNode::AndOr(self.parse_and_or()?)
             };
@@ -646,6 +684,67 @@ impl Parser<'_> {
         let body = self.parse_script_until(&["done"])?;
         self.expect_keyword("done")?;
         Ok(WhileClause { condition, body })
+    }
+
+    fn is_function_definition(&self) -> bool {
+        matches!(
+            self.tokens.get(self.cursor..self.cursor + 4),
+            Some([
+                Token {
+                    kind: TokenKind::Word(_),
+                    ..
+                },
+                Token {
+                    kind: TokenKind::LeftParen,
+                    ..
+                },
+                Token {
+                    kind: TokenKind::RightParen,
+                    ..
+                },
+                Token {
+                    kind: TokenKind::LeftBrace,
+                    ..
+                },
+            ])
+        )
+    }
+
+    fn parse_function_definition(&mut self) -> Result<FunctionDefinition, SyntaxError> {
+        let Some(Token {
+            kind: TokenKind::Word(name),
+            offset,
+        }) = self.take()
+        else {
+            return Err(self.error_here("expected a function name"));
+        };
+        let name = name.literal();
+        if name.is_empty()
+            || !name.chars().enumerate().all(|(index, ch)| {
+                ch == '_' || ch.is_ascii_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+            })
+        {
+            return Err(syntax_error("invalid function name", offset));
+        }
+        if !matches!(self.peek(), Some(TokenKind::LeftParen)) {
+            return Err(self.error_here("expected '(' after function name"));
+        }
+        self.take();
+        if !matches!(self.peek(), Some(TokenKind::RightParen)) {
+            return Err(self.error_here("expected ')' after function name"));
+        }
+        self.take();
+        if !matches!(self.peek(), Some(TokenKind::LeftBrace)) {
+            return Err(self.error_here("expected '{' before function body"));
+        }
+        self.take();
+        self.skip_separators();
+        let body = self.parse_script_until(&[])?;
+        if !matches!(self.peek(), Some(TokenKind::RightBrace)) {
+            return Err(self.error_here("expected '}' after function body"));
+        }
+        self.take();
+        Ok(FunctionDefinition { name, body })
     }
 
     fn parse_case_clause(&mut self) -> Result<CaseClause, SyntaxError> {
@@ -1045,6 +1144,18 @@ mod tests {
 
         let quoted = parse("echo 'if'").unwrap();
         assert!(matches!(quoted.items[0].command, CommandNode::AndOr(_)));
+    }
+
+    #[test]
+    fn parser_builds_function_definition_with_compound_body() {
+        let script = parse("greet() { echo hello; if true; then echo world; fi; }").unwrap();
+        let CommandNode::FunctionDefinition(function) = &script.items[0].command else {
+            panic!("expected function definition");
+        };
+        assert_eq!(function.name, "greet");
+        assert_eq!(function.body.items.len(), 2);
+        assert!(parse("9bad() { true; }").is_err());
+        assert!(parse("greet() { echo missing-close;").is_err());
     }
 
     #[test]

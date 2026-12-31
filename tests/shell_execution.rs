@@ -125,6 +125,70 @@ fn executes_pipelines_and_conditionals() {
 }
 
 #[test]
+fn executes_while_loops_and_loop_control_from_command_line() {
+    let directory = temp_dir("while-loop");
+    let marker = directory.join("marker");
+    fs::write(&marker, "ready").unwrap();
+    let command = format!(
+        "while test -e {}; do rm {}; done",
+        marker.display(),
+        marker.display()
+    );
+    let output = mx(&["-c", &command], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!marker.exists());
+
+    let output = mx(
+        &[
+            "-c",
+            "for item in one two; do printf '%s,' $item; break; done",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "one,");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn executes_case_patterns_from_command_line() {
+    let output = mx(
+        &[
+            "-c",
+            "case report.json in *.json|*.yaml) printf structured ;; *) printf other ;; esac",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "structured");
+}
+
+#[test]
+fn executes_shell_functions_with_positional_arguments() {
+    let output = mx(
+        &[
+            "-c",
+            "greet() { printf '%s:%s:%s' $1 $2 $#; }; greet hello world",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello:world:2");
+}
+
+#[test]
 fn performs_variable_expansion_field_splitting_and_command_substitution() {
     let output = mx(
         &[

@@ -1192,3 +1192,38 @@ fn assignment_only_pipeline_stages_do_not_hang_or_modify_parent() {
     assert!(output.status.success());
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn wait_for_background_conditional_list_uses_child_pid() {
+    let output = mx(
+        &[
+            "-c",
+            "false && printf unreachable & wait %1; printf '%s' $?",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with('1'),
+        "{:?}",
+        output
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("no such child"));
+}
+
+#[test]
+fn wait_reports_actual_stop_signal() {
+    let output = mx(
+        &[
+            "-c",
+            "sh -c 'kill -STOP $$' & wait %1; printf '%s' $?; bg %1; wait %1",
+        ],
+        None,
+    );
+    assert!(output.status.success(), "{:?}", output);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("147"),
+        "{:?}",
+        output
+    );
+}

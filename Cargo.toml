@@ -1,6 +1,6 @@
 [package]
 name = "mili"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 description = "An agent-native developer environment for the terminal"
 license = "MIT AND Apache-2.0"

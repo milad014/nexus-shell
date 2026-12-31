@@ -637,7 +637,7 @@ fn wait_foreground(pgid: Pid, pids: &mut Vec<Pid>) -> (i32, bool) {
                 }
                 pids.retain(|item| *item != pid);
             }
-            Ok(WaitStatus::Stopped(_, _)) => return (128 + Signal::SIGTSTP as i32, true),
+            Ok(WaitStatus::Stopped(_, signal)) => return (128 + signal as i32, true),
             Ok(WaitStatus::Continued(_)) => {}
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
@@ -1815,8 +1815,8 @@ fn spawn_background_list(item: &language::ListItem) -> i32 {
                 .unwrap_or_else(|error| error.into_inner())
                 .push(Job {
                     id,
-                    pgid: Pid::from_raw(id as i32),
-                    pids: vec![Pid::from_raw(id as i32)],
+                    pgid: Pid::from_raw(child.id() as i32),
+                    pids: vec![Pid::from_raw(child.id() as i32)],
                     stopped: false,
                 });
             drop(child);

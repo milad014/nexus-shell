@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.4
+
+- Track the real child PID for background compound command lists.
+- Return the actual stop signal status from wait.
+- Add regression tests for background compound jobs and SIGSTOP.
+
 ## 0.6.3
 
 - Run assignment-only pipeline stages in isolated shell processes.

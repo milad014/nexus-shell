@@ -1342,3 +1342,30 @@ fn jobs_supports_pid_long_running_and_stopped_filters() {
     let output = mx(&["-c", "jobs -r -s"], None);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn command_bypasses_functions_and_builtin_invokes_builtin_directly() {
+    let output = mx(
+        &[
+            "-c",
+            "pwd() { printf function; }; pwd; command pwd; builtin pwd; command -v cd",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("function"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 3, "{stdout}");
+    assert!(stdout.contains("cd is a shell builtin"), "{stdout}");
+
+    let output = mx(&["-c", "command -- echo safe"], None);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "safe\n");
+
+    let output = mx(&["-c", "builtin mx_not_a_builtin"], None);
+    assert_eq!(output.status.code(), Some(1));
+}

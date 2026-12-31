@@ -261,6 +261,8 @@ fn is_builtin_name(name: &str) -> bool {
             | "set"
             | "type"
             | "kill"
+            | "command"
+            | "builtin"
             | "help"
             | "exit"
             | "quit"
@@ -1741,7 +1743,7 @@ impl Drop for BuiltinRedirections {
 fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 {
     let mut preexpanded_single_command = None;
     if pipeline.commands.len() == 1 {
-        let words = expand_command_words(&pipeline.commands[0].words);
+        let mut words = expand_command_words(&pipeline.commands[0].words);
         let assignments = words
             .iter()
             .take_while(|word| split_assignment(word).is_some())
@@ -1749,6 +1751,36 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                 split_assignment(word).map(|(key, value)| (key.to_owned(), value.to_owned()))
             })
             .collect::<Vec<_>>();
+        let mut force_external = false;
+        if words
+            .get(assignments.len())
+            .is_some_and(|word| word == "command")
+        {
+            if words.len() == assignments.len() + 1 {
+                return 0;
+            }
+            let option = words.get(assignments.len() + 1).map(String::as_str);
+            if matches!(option, Some("-v" | "-V")) {
+                let mut result = 0;
+                for name in &words[assignments.len() + 2..] {
+                    let type_args = vec!["type".to_owned(), name.clone()];
+                    if builtin(&type_args).unwrap_or(1) != 0 {
+                        result = 1;
+                    }
+                }
+                return result;
+            }
+            if option.is_some_and(|value| value.starts_with('-') && value != "--") {
+                eprintln!(
+                    "mx: command: unsupported option: {}",
+                    option.unwrap_or_default()
+                );
+                return 2;
+            }
+            let remove = if option == Some("--") { 2 } else { 1 };
+            words.drain(assignments.len()..assignments.len() + remove);
+            force_external = true;
+        }
         let command_words = &words[assignments.len()..];
         if command_words.is_empty() {
             if !pipeline.commands[0].redirects.is_empty() {
@@ -1772,11 +1804,38 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             }
             return 0;
         }
-        let is_function = functions()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains_key(&command_words[0]);
-        if is_function || is_builtin_name(&command_words[0]) {
+        if command_words[0] == "builtin" {
+            if command_words.len() < 2 {
+                eprintln!("mx: builtin: expected a builtin name");
+                return 2;
+            }
+            if !is_builtin_name(&command_words[1])
+                || matches!(command_words[1].as_str(), "command" | "builtin")
+            {
+                eprintln!("mx: builtin: {}: not a builtin", command_words[1]);
+                return 1;
+            }
+            if !pipeline.commands[0].redirects.is_empty() {
+                let _guard = match BuiltinRedirections::new() {
+                    Ok(guard) => guard,
+                    Err(error) => {
+                        eprintln!("mx: redirection: {error}");
+                        return 1;
+                    }
+                };
+                if let Err(error) = BuiltinRedirections::apply(&pipeline.commands[0].redirects) {
+                    eprintln!("mx: redirection: {error}");
+                    return 1;
+                }
+            }
+            return builtin(&command_words[1..]).unwrap_or(1);
+        }
+        let is_function = !force_external
+            && functions()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains_key(&command_words[0]);
+        if !force_external && (is_function || is_builtin_name(&command_words[0])) {
             if pipeline.commands[0].redirects.is_empty() {
                 if is_function {
                     return execute_function(&command_words[0], &command_words[1..]).unwrap_or(1);

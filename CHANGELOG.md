@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- Add command to bypass shell functions and builtins when executing external commands.
+- Support command -v/-V for command classification and command -- for option termination.
+- Add builtin to invoke a builtin even when a shell function shadows its name.
+- Add integration coverage for function shadowing, builtin dispatch, and command lookup.
+
+
 ## 0.9.0
 
 - Expand jobs with -p process-group output and -l detailed job/PID information.

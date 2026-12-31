@@ -30,7 +30,15 @@ fn temp_dir(label: &str) -> PathBuf {
 fn login_argv0_runs_loginrc_and_sets_login_environment_for_c_commands() {
     let directory = temp_dir("login-command");
     let config = directory.join("config");
+    let home = directory.join("home");
+    let workspace = home.join("workspace");
     fs::create_dir_all(config.join("mili")).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(
+        home.join(".profile"),
+        "export MILI_PROFILE_TEST=profile-loaded\ncd \"$HOME/workspace\"\n",
+    )
+    .unwrap();
     fs::write(
         config.join("mili/loginrc"),
         "export MILI_LOGIN_TEST=loginrc-loaded\n",
@@ -42,15 +50,20 @@ fn login_argv0_runs_loginrc_and_sets_login_environment_for_c_commands() {
         .arg0("-mx")
         .args([
             "-c",
-            r#"printf '%s|%s|%s' "$MILI_LOGIN_SHELL" "$SHELL" "$MILI_LOGIN_TEST""#,
+            r#"printf '%s|%s|%s|%s|%s' "$MILI_LOGIN_SHELL" "$SHELL" "$MILI_PROFILE_TEST" "$MILI_LOGIN_TEST" "$PWD""#,
         ])
+        .env("HOME", &home)
         .env("MILI_CONFIG_HOME", &config);
     let output = command.output().unwrap();
 
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        format!("1|{}|loginrc-loaded", env!("CARGO_BIN_EXE_mx"))
+        format!(
+            "1|{}|profile-loaded|loginrc-loaded|{}",
+            env!("CARGO_BIN_EXE_mx"),
+            workspace.display()
+        )
     );
     fs::remove_dir_all(directory).unwrap();
 }
@@ -69,6 +82,7 @@ fn login_argv0_reads_noninteractive_script_from_stdin() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
     command
         .arg0("-mx")
+        .env("HOME", &directory)
         .env("MILI_CONFIG_HOME", &config)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1066,23 +1066,117 @@ fn history_path() -> PathBuf {
     data_home.join("shell_history")
 }
 
-fn initialize_login_environment() {
-    if let Ok(executable) = env::current_exe() {
-        // This is set before command execution; the shell runtime is single-threaded here.
-        unsafe { env::set_var("SHELL", executable) };
+fn initialize_login_environment() -> Result<(), ExitCode> {
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let executable = env::current_exe().map_err(|error| {
+        eprintln!("mx: cannot resolve login shell executable: {error}");
+        ExitCode::from(1)
+    })?;
+
+    // This is set before starting the POSIX login-profile process.
+    unsafe {
+        env::set_var("SHELL", &executable);
+        env::set_var("MILI_LOGIN_SHELL", "1");
     }
-    // Child processes can distinguish a MILI login session from a nested interactive shell.
-    unsafe { env::set_var("MILI_LOGIN_SHELL", "1") };
+
+    // A private snapshot file lets /bin/sh keep its normal TTY on stdout/stderr
+    // while exporting the environment it assembled from /etc/profile and ~/.profile.
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let snapshot_path =
+        std::env::temp_dir().join(format!("mili-login-env-{}-{nonce}", std::process::id()));
+    let snapshot = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&snapshot_path)
+        .map_err(|error| {
+            eprintln!("mx: cannot create login environment snapshot: {error}");
+            ExitCode::from(1)
+        })?;
+    drop(snapshot);
+
+    let status = Command::new("/bin/sh")
+        .args(["-lc", "/usr/bin/env -0 > \"$MILI_ENV_SNAPSHOT\""])
+        .env("SHELL", &executable)
+        .env("MILI_LOGIN_SHELL", "1")
+        .env("MILI_ENV_SNAPSHOT", &snapshot_path)
+        .status();
+
+    let snapshot_result = std::fs::read(&snapshot_path);
+    let _ = std::fs::remove_file(&snapshot_path);
+    let output = match snapshot_result {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("mx: cannot read login environment snapshot: {error}");
+            return Err(ExitCode::from(1));
+        }
+    };
+
+    let status = status.map_err(|error| {
+        eprintln!("mx: cannot execute /bin/sh login profile: {error}");
+        ExitCode::from(1)
+    })?;
+    if output.is_empty() {
+        // A profile may intentionally exit before the environment snapshot is written.
+        return Err(ExitCode::from(
+            status.code().unwrap_or(1).clamp(0, 255) as u8
+        ));
+    }
+    if !status.success() {
+        return Err(ExitCode::from(
+            status.code().unwrap_or(1).clamp(0, 255) as u8
+        ));
+    }
+
+    for entry in output.split(|byte| *byte == 0) {
+        let Some(separator) = entry.iter().position(|byte| *byte == b'=') else {
+            continue;
+        };
+        if separator == 0 {
+            continue;
+        }
+        let key = std::ffi::OsString::from_vec(entry[..separator].to_vec());
+        if key == "MILI_ENV_SNAPSHOT" {
+            continue;
+        }
+        let value = std::ffi::OsString::from_vec(entry[separator + 1..].to_vec());
+        // Environment is imported before the shell starts executing user commands.
+        unsafe { env::set_var(key, value) };
+    }
+
+    // A login profile may cd to a project or workspace directory.
+    if let Some(pwd) = env::var_os("PWD")
+        && env::set_current_dir(&pwd).is_err()
+        && let Ok(actual) = env::current_dir()
+    {
+        unsafe { env::set_var("PWD", actual) };
+    }
+    unsafe {
+        env::remove_var("MILI_ENV_SNAPSHOT");
+        env::set_var("SHELL", executable);
+        env::set_var("MILI_LOGIN_SHELL", "1");
+    }
+    Ok(())
 }
 
 pub fn run_login_command(command_line: &str) -> ExitCode {
-    initialize_login_environment();
+    if let Err(status) = initialize_login_environment() {
+        return status;
+    }
     run_startup_file(&login_startup_path());
     run_command(command_line)
 }
 
 pub fn run_login_stdin() -> ExitCode {
-    initialize_login_environment();
+    if let Err(status) = initialize_login_environment() {
+        return status;
+    }
     run_startup_file(&login_startup_path());
     let mut script = String::new();
     if let Err(error) = io::stdin().read_to_string(&mut script) {
@@ -1094,7 +1188,9 @@ pub fn run_login_stdin() -> ExitCode {
 
 pub fn run_interactive(login_mode: bool) -> ExitCode {
     if login_mode {
-        initialize_login_environment();
+        if let Err(status) = initialize_login_environment() {
+            return status;
+        }
         run_startup_file(&login_startup_path());
     }
     println!(

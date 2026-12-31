@@ -46,7 +46,7 @@ MILI is an incremental shell implementation, not yet a complete POSIX or Bash re
 
 MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
 
-Login startup order: when invoked as a login shell (argv[0] begins with '-' or with mx --login), MILI sets SHELL to the running mx executable, exports MILI_LOGIN_SHELL=1, and evaluates ~/.config/mili/loginrc before the interactive milirc. A login invocation with -c runs the command after loginrc; a non-interactive login invocation without arguments reads a MILI script from stdin. These are MILI-language files, not Bash/Zsh profile files; MILI does not source /etc/profile, ~/.profile, ~/.bash_profile, or ~/.zprofile.
+Login startup order: when invoked as a login shell (argv[0] begins with '-' or with mx --login), MILI starts /bin/sh as a login shell to process /etc/profile and ~/.profile, imports the resulting environment and working directory, sets SHELL to the running mx executable, and exports MILI_LOGIN_SHELL=1. It then evaluates ~/.config/mili/loginrc before the interactive milirc. A login invocation with -c runs the command after loginrc; a non-interactive login invocation without arguments reads a MILI script from stdin. The POSIX profile files run under /bin/sh; Bash- and Zsh-specific profile files such as ~/.bash_profile and ~/.zprofile are not sourced.
 
 ## Terminal workspace
 

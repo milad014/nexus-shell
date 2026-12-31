@@ -1152,3 +1152,12 @@ fn wait_without_operands_succeeds_after_failing_background_job() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).ends_with('0'));
 }
+
+#[test]
+fn wait_accepts_job_specs_and_returns_child_status() {
+    let output = mx(&["-c", "sh -c 'exit 7' & wait %1; printf '%s' $?"], None);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with('7'));
+    let output = mx(&["-c", "wait %999; printf '%s' $?"], None);
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("127"));
+}

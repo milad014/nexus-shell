@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- Support wait operands for known process IDs and job specifications, returning child status.
+- Select the most recently registered job by default for fg and bg.
+
 ## 0.6.0
 
 - Correct wait-without-operands exit status and retain stopped jobs rather than resuming them automatically.

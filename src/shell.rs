@@ -551,7 +551,7 @@ fn builtin(args: &[String]) -> Option<i32> {
             running.retain(|job| !job.pids.is_empty());
             Some(0)
         }
-        "wait" => Some(wait_all_jobs()),
+        "wait" => Some(wait_jobs(&args[1..])),
         "fg" => Some(foreground_job(parse_job_id(args.get(1)))),
         "bg" => Some(background_job(parse_job_id(args.get(1)))),
         _ => None,
@@ -687,11 +687,65 @@ fn wait_all_jobs() -> i32 {
     0
 }
 
+fn wait_jobs(operands: &[String]) -> i32 {
+    if operands.is_empty() {
+        return wait_all_jobs();
+    }
+    let mut status = 0;
+    for operand in operands {
+        let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = running.iter().position(|job| {
+            if operand.starts_with('%') {
+                parse_job_id(Some(operand)) == Some(job.id)
+            } else {
+                operand
+                    .parse::<i32>()
+                    .ok()
+                    .is_some_and(|pid| job.pids.iter().any(|item| item.as_raw() == pid))
+            }
+        }) else {
+            eprintln!("mx: wait: {operand}: no such child");
+            status = 127;
+            continue;
+        };
+        let mut job = running.remove(index);
+        if operand.starts_with('%') {
+            let (result, stopped) = wait_foreground(job.pgid, &mut job.pids);
+            status = result;
+            if stopped {
+                job.stopped = true;
+                running.push(job);
+            }
+        } else {
+            let pid = Pid::from_raw(operand.parse().unwrap());
+            let (result, stopped) = loop {
+                match waitpid(pid, Some(WaitPidFlag::WUNTRACED)) {
+                    Ok(WaitStatus::Exited(_, code)) => break (code, false),
+                    Ok(WaitStatus::Signaled(_, signal, _)) => break (128 + signal as i32, false),
+                    Ok(WaitStatus::Stopped(_, signal)) => break (128 + signal as i32, true),
+                    Ok(_) | Err(nix::errno::Errno::EINTR) => continue,
+                    Err(_) => break (127, false),
+                }
+            };
+            status = result;
+            if stopped {
+                job.stopped = true;
+            } else {
+                job.pids.retain(|item| *item != pid);
+            }
+            if !job.pids.is_empty() {
+                running.push(job);
+            }
+        }
+    }
+    status
+}
+
 fn foreground_job(job_id: Option<u32>) -> i32 {
     let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
     let Some(index) = running
         .iter()
-        .position(|job| job_id.is_none_or(|id| id == job.id))
+        .rposition(|job| job_id.is_none_or(|id| id == job.id))
     else {
         eprintln!("mx: fg: no such job");
         return 1;
@@ -712,6 +766,7 @@ fn background_job(job_id: Option<u32>) -> i32 {
     let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
     let Some(job) = running
         .iter_mut()
+        .rev()
         .find(|job| job_id.is_none_or(|id| id == job.id))
     else {
         eprintln!("mx: bg: no such job");

@@ -24,7 +24,7 @@ Principles:
 | Terminal | Rust shell, nested horizontal/vertical PTY workspace, Command Palette, shell completion and history |
 | Developer tools | Project context detection, interactive HTTP client, process and listening-port inspection |
 | Workflows | TOML workflows with parameters, success/failure conditions, dry-run, and configurable failure policy; legacy recorder remains supported |
-| Plugins | Built-in catalog plus GitHub/local manifest installation, local source registry, and deny-by-default permission metadata; external execution is disabled pending sandboxing |
+| Plugins | Built-in catalog, bounded GitHub/local source staging, Bubblewrap runtime, cgroup resource limits, and deny-by-default workspace/network grants |
 | Runtime | Per-user daemon over a permission-restricted Unix domain socket |
 | Memory | Local SQLite event history, manual memories, retrieval, feedback |
 | Adaptive intelligence | Repeated-command suggestions and failed-command lookup |
@@ -233,8 +233,9 @@ CI runs formatting, tests, and a release build on pushes and pull requests.
 - [x] Versioned TOML workflows with parameters, conditions, and dry-run
 - [x] Built-in plugin marketplace/catalog
 - [x] GitHub/local external plugin manifest installation and local registry aliases
-- [x] Deny-by-default permission metadata and plugin inspection
-- [ ] Signed releases, permission broker, and sandboxed execution
+- [x] Deny-by-default permission grants with interactive approval and revocation
+- [x] Bubblewrap plugin runtime with isolated namespaces, scoped workspace mounts, and resource limits
+- [ ] Signed releases, dependency management, and publisher verification
 
 ## Third-party components and licenses
 

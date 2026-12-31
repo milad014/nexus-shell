@@ -26,7 +26,7 @@ Vertical/horizontal splits, pane focus, pane close, proportional resizing, scrol
 
 ## Plugin boundary
 
-The plugin catalog contains built-in feature modules and supports metadata-only installation from GitHub or a local directory using a versioned manifest. A local registry maps user-chosen aliases to GitHub sources. External code is never checked out or executed during installation. Requested capabilities are recorded but all permissions remain denied; executable plugins stay disabled until a permission broker and sandbox boundary exist.
+The plugin catalog contains built-in feature modules and supports bounded source staging from GitHub or a local directory using a versioned manifest. GitHub blobs are read by object ID without checkout; symlinks and submodules are rejected. A local registry maps user-chosen aliases to GitHub sources. Installation never executes plugin code. A declared entrypoint runs inside Bubblewrap with isolated namespaces, read-only system/plugin mounts, scoped workspace mounts, and a systemd user cgroup enforcing task, memory, swap, CPU quota, and wall-clock limits. Workspace and network grants default to denied and require interactive confirmation. This is a containment boundary, not a proof that hostile code is harmless; signatures, publisher verification, dependency resolution, and a full host-call API remain future work.
 
 ## Consequences
 

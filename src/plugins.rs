@@ -1,9 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const MAX_PLUGIN_FILES: usize = 128;
+const MAX_PLUGIN_FILE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_PLUGIN_TOTAL_BYTES: usize = 20 * 1024 * 1024;
+const MAX_PLUGIN_TREE_BYTES: usize = 256 * 1024;
+const MAX_PLUGIN_TREE_ENTRIES: usize = 512;
+const SUPPORTED_PERMISSIONS: &[&str] = &["filesystem-read", "filesystem-write", "network"];
 
 const BUILTINS: &[(&str, &str)] = &[
     ("history", "Persistent command history and navigation"),
@@ -70,6 +79,8 @@ struct InstalledPlugin {
     api_version: u32,
     source: String,
     commit: Option<String>,
+    #[serde(default)]
+    entrypoint: Option<String>,
     requested_permissions: Vec<String>,
     #[serde(default)]
     granted_permissions: Vec<String>,
@@ -98,12 +109,15 @@ struct PluginMetadata {
     api_version: u32,
     #[serde(default)]
     permissions: Vec<String>,
+    #[serde(default)]
+    entrypoint: Option<String>,
 }
 
 struct PluginSource {
     canonical: String,
     manifest: String,
     commit: Option<String>,
+    files: Vec<(String, Vec<u8>, bool)>,
 }
 
 fn config_root() -> PathBuf {
@@ -187,6 +201,9 @@ fn valid_id(value: &str) -> bool {
 }
 
 fn validate_manifest(raw: &str) -> Result<PluginMetadata, String> {
+    if raw.len() > 64 * 1024 {
+        return Err("mili-plugin.toml exceeds the 64 KiB manifest limit".into());
+    }
     let manifest: PluginManifest =
         toml::from_str(raw).map_err(|error| format!("invalid mili-plugin.toml: {error}"))?;
     let plugin = manifest.plugin;
@@ -211,6 +228,9 @@ fn validate_manifest(raw: &str) -> Result<PluginMetadata, String> {
             plugin.api_version
         ));
     }
+    if let Some(entrypoint) = &plugin.entrypoint {
+        validate_relative_path(entrypoint)?;
+    }
     let mut unique = std::collections::BTreeSet::new();
     for permission in &plugin.permissions {
         if !PERMISSIONS.contains(&permission.as_str()) {
@@ -221,6 +241,197 @@ fn validate_manifest(raw: &str) -> Result<PluginMetadata, String> {
         }
     }
     Ok(plugin)
+}
+
+fn validate_relative_path(value: &str) -> Result<(), String> {
+    let path = Path::new(value);
+    if value.is_empty()
+        || value.len() > 240
+        || path.is_absolute()
+        || path.components().count() > 32
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        || value.chars().any(char::is_control)
+    {
+        return Err(format!("invalid plugin relative path '{value}'"));
+    }
+    Ok(())
+}
+
+fn push_plugin_file(
+    files: &mut Vec<(String, Vec<u8>, bool)>,
+    total: &mut usize,
+    path: String,
+    bytes: Vec<u8>,
+    executable: bool,
+) -> Result<(), String> {
+    validate_relative_path(&path)?;
+    if path == "mili-plugin.toml" || path.split('/').any(|part| part == ".git") {
+        return Ok(());
+    }
+    if bytes.len() > MAX_PLUGIN_FILE_BYTES || *total + bytes.len() > MAX_PLUGIN_TOTAL_BYTES {
+        return Err("plugin source exceeds the 20 MiB total / 5 MiB per-file limit".into());
+    }
+    if files.len() >= MAX_PLUGIN_FILES {
+        return Err("plugin source exceeds the 128-file limit".into());
+    }
+    *total += bytes.len();
+    files.push((path, bytes, executable));
+    Ok(())
+}
+
+fn collect_local_files(root: &Path) -> Result<Vec<(String, Vec<u8>, bool)>, String> {
+    fn walk(
+        root: &Path,
+        current: &Path,
+        files: &mut Vec<(String, Vec<u8>, bool)>,
+        total: &mut usize,
+        entries: &mut usize,
+    ) -> Result<(), String> {
+        for entry in std::fs::read_dir(current).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
+            if relative.as_os_str().len() > 240 || relative.components().count() > 32 {
+                return Err("plugin source path exceeds the 240-byte / 32-component limit".into());
+            }
+            *entries += 1;
+            if *entries > MAX_PLUGIN_TREE_ENTRIES {
+                return Err("plugin source exceeds the 512-entry tree limit".into());
+            }
+            if relative.components().any(|part| part.as_os_str() == ".git") {
+                continue;
+            }
+            let metadata = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+            let kind = metadata.file_type();
+            if kind.is_symlink() {
+                return Err(format!(
+                    "plugin source contains a symlink: {}",
+                    relative.display()
+                ));
+            }
+            if kind.is_dir() {
+                walk(root, &path, files, total, entries)?;
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(format!(
+                    "plugin source contains a special file: {}",
+                    relative.display()
+                ));
+            }
+            let relative = relative
+                .to_str()
+                .ok_or("plugin paths must be UTF-8")?
+                .replace('\\', "/");
+            if relative.len() > 240 || relative.split('/').count() > 32 {
+                return Err("plugin source path exceeds the 240-byte / 32-component limit".into());
+            }
+            if metadata.len() > MAX_PLUGIN_FILE_BYTES as u64 {
+                return Err(format!("plugin file exceeds the 5 MiB limit: {relative}"));
+            }
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = false;
+            push_plugin_file(files, total, relative, bytes, executable)?;
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    let mut total = 0;
+    let mut entries = 0;
+    walk(root, root, &mut files, &mut total, &mut entries)?;
+    Ok(files)
+}
+
+fn collect_git_files(repo: &Path) -> Result<Vec<(String, Vec<u8>, bool)>, String> {
+    let mut tree = git_command();
+    tree.arg("-C")
+        .arg(repo)
+        .args(["ls-tree", "-rz", "--full-tree", "HEAD"]);
+    let raw = command_output_limited(
+        &mut tree,
+        "list plugin repository files",
+        MAX_PLUGIN_TREE_BYTES,
+    )?;
+    let mut files = Vec::new();
+    let mut total = 0;
+    let mut entries = 0;
+    for record in raw
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+    {
+        entries += 1;
+        if entries > MAX_PLUGIN_TREE_ENTRIES {
+            return Err("plugin repository exceeds the 512-entry tree limit".into());
+        }
+        let (header, path) = record
+            .split_once(|byte| *byte == b'\t')
+            .ok_or("invalid Git tree entry")?;
+        let header = std::str::from_utf8(header).map_err(|error| error.to_string())?;
+        let path =
+            std::str::from_utf8(path).map_err(|error| format!("Git path is not UTF-8: {error}"))?;
+        let mut fields = header.split_whitespace();
+        let mode = fields.next().unwrap_or_default();
+        let kind = fields.next().unwrap_or_default();
+        let oid = fields.next().unwrap_or_default();
+        if kind == "tree" {
+            continue;
+        }
+        if kind != "blob" || !matches!(mode, "100644" | "100755") {
+            return Err(format!(
+                "plugin repository contains an unsupported symlink or submodule: {path}"
+            ));
+        }
+        if path == "mili-plugin.toml" {
+            continue;
+        }
+        validate_relative_path(path)?;
+        let mut cat = git_command();
+        cat.arg("-C").arg(repo).args(["cat-file", "blob", oid]);
+        let bytes =
+            command_output_limited(&mut cat, "read plugin source file", MAX_PLUGIN_FILE_BYTES)?;
+        push_plugin_file(
+            &mut files,
+            &mut total,
+            path.to_owned(),
+            bytes,
+            mode == "100755",
+        )?;
+    }
+    Ok(files)
+}
+
+fn stage_plugin_files(dir: &Path, files: &[(String, Vec<u8>, bool)]) -> Result<(), String> {
+    let payload = dir.join("payload");
+    std::fs::create_dir_all(&payload).map_err(|error| error.to_string())?;
+    set_private_dir(&payload)?;
+    for (relative, bytes, executable) in files {
+        validate_relative_path(relative)?;
+        let target = payload.join(relative);
+        let parent = target.parent().ok_or("invalid plugin payload path")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        set_private_dir(parent)?;
+        std::fs::write(&target, bytes).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                &target,
+                std::fs::Permissions::from_mode(if *executable { 0o700 } else { 0o600 }),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        #[cfg(not(unix))]
+        set_private_file(&target)?;
+    }
+    Ok(())
 }
 
 fn parse_github_source(source: &str) -> Result<(String, Option<String>), String> {
@@ -274,6 +485,52 @@ fn command_output(command: &mut Command, what: &str) -> Result<Vec<u8>, String> 
     Ok(output.stdout)
 }
 
+fn command_output_limited(
+    command: &mut Command,
+    what: &str,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not {what}: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("command stdout was not captured")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("command stderr was not captured")?;
+    let stderr_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.take(1024 * 1024).read_to_end(&mut bytes);
+        bytes
+    });
+    let mut output = Vec::new();
+    stdout
+        .take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut output)
+        .map_err(|error| error.to_string())?;
+    if output.len() > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stderr_reader.join();
+        return Err(format!("{what} exceeded the {limit}-byte output limit"));
+    }
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!(
+            "{what} failed: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        ));
+    }
+    Ok(output)
+}
+
 fn git_command() -> Command {
     let mut command = Command::new("git");
     command
@@ -301,7 +558,8 @@ fn read_source(source: &str) -> Result<PluginSource, String> {
             .map_err(|error| error.to_string())?
             .as_nanos();
         let temp = std::env::temp_dir().join(format!("mili-plugin-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&temp).map_err(|error| error.to_string())?;
+        std::fs::create_dir(&temp).map_err(|error| error.to_string())?;
+        set_private_dir(&temp)?;
         let mut clone = git_command();
         clone
             .arg("clone")
@@ -328,12 +586,18 @@ fn read_source(source: &str) -> Result<PluginSource, String> {
             show.arg("-C")
                 .arg(&temp)
                 .args(["show", "HEAD:mili-plugin.toml"]);
-            let manifest = String::from_utf8(command_output(&mut show, "read mili-plugin.toml")?)
-                .map_err(|error| format!("manifest must be UTF-8: {error}"))?;
+            let manifest = String::from_utf8(command_output_limited(
+                &mut show,
+                "read mili-plugin.toml",
+                64 * 1024,
+            )?)
+            .map_err(|error| format!("manifest must be UTF-8: {error}"))?;
+            let files = collect_git_files(&temp)?;
             Ok(PluginSource {
                 canonical: source.to_owned(),
                 manifest,
                 commit: Some(commit),
+                files,
             })
         })();
         let _ = std::fs::remove_dir_all(&temp);
@@ -346,11 +610,23 @@ fn read_source(source: &str) -> Result<PluginSource, String> {
             );
         }
         let manifest_path = path.join("mili-plugin.toml");
+        let manifest_metadata = std::fs::symlink_metadata(&manifest_path)
+            .map_err(|error| format!("cannot inspect {}: {error}", manifest_path.display()))?;
+        if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file() {
+            return Err("mili-plugin.toml must be a regular file, not a symlink".into());
+        }
+        if manifest_metadata.len() > 64 * 1024 {
+            return Err("mili-plugin.toml exceeds the 64 KiB manifest limit".into());
+        }
         let manifest = std::fs::read_to_string(&manifest_path)
             .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-        let commit = if path.join(".git").exists() {
+        let canonical_path = path.canonicalize().map_err(|error| error.to_string())?;
+        let files = collect_local_files(&canonical_path)?;
+        let commit = if canonical_path.join(".git").exists() {
             let mut rev = git_command();
-            rev.arg("-C").arg(&path).args(["rev-parse", "HEAD"]);
+            rev.arg("-C")
+                .arg(&canonical_path)
+                .args(["rev-parse", "HEAD"]);
             String::from_utf8(command_output(&mut rev, "resolve local plugin revision")?)
                 .ok()
                 .map(|value| value.trim().to_owned())
@@ -358,9 +634,10 @@ fn read_source(source: &str) -> Result<PluginSource, String> {
             None
         };
         Ok(PluginSource {
-            canonical: path.canonicalize().unwrap_or(path).display().to_string(),
+            canonical: canonical_path.display().to_string(),
             manifest,
             commit,
+            files,
         })
     }
 }
@@ -388,14 +665,49 @@ fn install_external(source: &str) -> Result<String, String> {
         ));
     }
     let root = plugins_dir();
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     if let Some(parent) = root.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         set_private_dir(parent)?;
+    }
+    match std::fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("managed plugin root must be a real directory, not a symlink".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
     }
     set_private_dir(&root)?;
     let dir = root.join(&metadata.id);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    match std::fs::symlink_metadata(&dir) {
+        Ok(_) => {
+            return Err(format!(
+                "plugin destination '{}' already exists; inspect or remove it before reinstalling",
+                metadata.id
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    std::fs::create_dir(&dir).map_err(|error| error.to_string())?;
     set_private_dir(&dir)?;
+    if let Some(entrypoint) = &metadata.entrypoint
+        && !source_data
+            .files
+            .iter()
+            .any(|(path, _, _)| path == entrypoint)
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!(
+            "plugin entrypoint '{entrypoint}' is missing from the source"
+        ));
+    }
+    if let Err(error) = stage_plugin_files(&dir, &source_data.files) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error);
+    }
     let manifest_path = dir.join("mili-plugin.toml");
     std::fs::write(&manifest_path, &source_data.manifest).map_err(|error| error.to_string())?;
     set_private_file(&manifest_path)?;
@@ -408,6 +720,7 @@ fn install_external(source: &str) -> Result<String, String> {
         api_version: metadata.api_version,
         source: source_data.canonical,
         commit: source_data.commit,
+        entrypoint: metadata.entrypoint,
         requested_permissions: metadata.permissions,
         granted_permissions: Vec::new(),
     };
@@ -418,7 +731,7 @@ fn install_external(source: &str) -> Result<String, String> {
         return Err(error);
     }
     Ok(format!(
-        "Installed external plugin '{}' v{}.\nManifest stored locally. Requested permissions are NOT granted; external code is not executable in this release.",
+        "Installed external plugin '{}' v{}.\nSource files staged without executing build scripts. Requested permissions are NOT granted.",
         metadata.id, metadata.version
     ))
 }
@@ -513,7 +826,7 @@ fn describe_plugin(plugin: &InstalledPlugin) -> String {
         plugin.requested_permissions.join(", ")
     };
     format!(
-        "{} v{}\n{}\nAuthor: {}\nSource: {}\nCommit: {}\nAPI version: {}\nRequested permissions: {}\nGranted permissions: {}\nExecution: disabled (sandbox not available)",
+        "{} v{}\n{}\nAuthor: {}\nSource: {}\nCommit: {}\nAPI version: {}\nEntrypoint: {}\nRequested permissions: {}\nGranted permissions: {}\nExecution: {}",
         plugin.id,
         plugin.version,
         plugin.description,
@@ -521,11 +834,17 @@ fn describe_plugin(plugin: &InstalledPlugin) -> String {
         plugin.source,
         plugin.commit.as_deref().unwrap_or("not pinned"),
         plugin.api_version,
+        plugin.entrypoint.as_deref().unwrap_or("not configured"),
         requested,
         if plugin.granted_permissions.is_empty() {
-            "none"
+            "none".to_owned()
         } else {
-            "none (all external permissions are denied)"
+            plugin.granted_permissions.join(", ")
+        },
+        if plugin.entrypoint.is_some() {
+            "Bubblewrap sandbox (permission-gated)"
+        } else {
+            "unavailable: no entrypoint"
         }
     )
 }
@@ -542,7 +861,7 @@ pub fn list() -> Result<String, String> {
             description
         ));
     }
-    output.push_str("\nExternal plugins (metadata only; execution disabled):\n");
+    output.push_str("\nExternal plugins (Bubblewrap runtime; permissions denied by default):\n");
     if state.external.is_empty() {
         output.push_str("  No external plugins installed.\n");
     } else {
@@ -561,7 +880,7 @@ pub fn list() -> Result<String, String> {
             output.push_str(&format!("  {:<22} {}\n", entry.alias, entry.source));
         }
     }
-    output.push_str("\nCommands:\n  mx plugin install <builtin-name>\n  mx plugin install github:OWNER/REPO[@REF]\n  mx plugin registry add <alias> github:OWNER/REPO\n  mx plugin info <external-plugin-id>\n  mx plugin permissions <external-plugin-id>\n  mx plugin sandbox-check\n  mx plugin remove <name>\n");
+    output.push_str("\nCommands:\n  mx plugin install <builtin-name>\n  mx plugin install github:OWNER/REPO[@REF]\n  mx plugin registry add <alias> github:OWNER/REPO\n  mx plugin info <external-plugin-id>\n  mx plugin permissions <external-plugin-id>\n  mx plugin grant|revoke <id> <permission>\n  mx plugin run <id> [args...]\n  mx plugin sandbox-check\n  mx plugin remove <name>\n");
     Ok(output)
 }
 
@@ -604,6 +923,322 @@ pub fn install(names: &[String]) -> Result<String, String> {
     }
 }
 
+fn confirm_permission(plugin_id: &str, permission: &str) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() {
+        return Err(
+            "permission changes require an interactive terminal; no permission was changed".into(),
+        );
+    }
+    print!("Grant '{permission}' to plugin '{plugin_id}'? [y/N] ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| error.to_string())?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Err("permission not granted".into());
+    }
+    Ok(())
+}
+
+fn change_permission(action: &str, plugin_id: &str, permission: &str) -> Result<String, String> {
+    if !SUPPORTED_PERMISSIONS.contains(&permission) {
+        return Err(format!(
+            "'{permission}' is not currently enforceable by MILI; permission unchanged"
+        ));
+    }
+    let mut state = load()?;
+    let plugin = state
+        .external
+        .iter_mut()
+        .find(|plugin| plugin.id == plugin_id)
+        .ok_or_else(|| format!("external plugin '{plugin_id}' was not found"))?;
+    if !plugin
+        .requested_permissions
+        .iter()
+        .any(|item| item == permission)
+    {
+        return Err(format!(
+            "plugin '{plugin_id}' did not request '{permission}'"
+        ));
+    }
+    if action == "grant" {
+        confirm_permission(plugin_id, permission)?;
+        if !plugin
+            .granted_permissions
+            .iter()
+            .any(|item| item == permission)
+        {
+            plugin.granted_permissions.push(permission.to_owned());
+            plugin.granted_permissions.sort();
+        }
+    } else {
+        plugin.granted_permissions.retain(|item| item != permission);
+    }
+    save(&state)?;
+    Ok(if action == "grant" {
+        format!("Granted '{permission}' to '{plugin_id}'.")
+    } else {
+        format!("Revoked '{permission}' from '{plugin_id}'.")
+    })
+}
+
+fn read_child_output<R: Read + Send + 'static>(reader: R) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = reader.take(1024 * 1024).read_to_end(&mut output);
+        output
+    })
+}
+
+fn wait_limited(
+    child: &mut Child,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("sandbox stdout was not captured")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("sandbox stderr was not captured")?;
+    let stdout_reader = read_child_output(stdout);
+    let stderr_reader = read_child_output(stderr);
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            return Err(format!(
+                "plugin exceeded the {} second wall-clock limit and was terminated",
+                timeout.as_secs()
+            ));
+        }
+        thread::sleep(Duration::from_millis(40));
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok((status, stdout, stderr))
+}
+
+fn run_external(plugin_id: &str, plugin_args: &[String]) -> Result<String, String> {
+    if !valid_id(plugin_id) {
+        return Err("invalid external plugin id".into());
+    }
+    let state = load()?;
+    let plugin = state
+        .external
+        .iter()
+        .find(|plugin| plugin.id == plugin_id)
+        .ok_or_else(|| format!("external plugin '{plugin_id}' was not found"))?;
+    let entrypoint = plugin
+        .entrypoint
+        .as_deref()
+        .ok_or("plugin has no 'entrypoint' in mili-plugin.toml; execution is unavailable")?;
+    validate_relative_path(entrypoint)?;
+    let plugins_root = plugins_dir();
+    let canonical_plugins_root = plugins_root
+        .canonicalize()
+        .map_err(|error| format!("plugin directory is missing: {error}"))?;
+    let plugin_dir = plugins_root.join(&plugin.id);
+    let canonical_plugin_dir = plugin_dir
+        .canonicalize()
+        .map_err(|error| format!("plugin directory is missing: {error}"))?;
+    if !canonical_plugin_dir.starts_with(&canonical_plugins_root) {
+        return Err("plugin directory escapes the managed plugin root".into());
+    }
+    let plugin_root = plugin_dir.join("payload");
+    let canonical_root = plugin_root
+        .canonicalize()
+        .map_err(|error| format!("plugin payload is missing: {error}"))?;
+    if !canonical_root.starts_with(&canonical_plugin_dir) {
+        return Err("plugin payload escapes its managed directory".into());
+    }
+    let entrypoint_path = plugin_root.join(entrypoint);
+    let metadata =
+        std::fs::symlink_metadata(&entrypoint_path).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("plugin entrypoint must be a regular file, not a symlink".into());
+    }
+    let canonical_entrypoint = entrypoint_path
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !canonical_entrypoint.starts_with(&canonical_root) {
+        return Err("plugin entrypoint escapes its payload directory".into());
+    }
+    let has = |permission: &str| {
+        SUPPORTED_PERMISSIONS.contains(&permission)
+            && plugin
+                .requested_permissions
+                .iter()
+                .any(|item| item == permission)
+            && plugin
+                .granted_permissions
+                .iter()
+                .any(|item| item == permission)
+    };
+    let workspace_access = has("filesystem-read") || has("filesystem-write");
+    let workspace_write = has("filesystem-write");
+    let network = has("network");
+    let workspace = std::env::current_dir()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| error.to_string())?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|path| path.canonicalize().ok());
+    if workspace_access
+        && home
+            .as_ref()
+            .is_some_and(|home| workspace == *home || home.starts_with(&workspace))
+    {
+        return Err("refusing to mount the home directory or one of its parents as a plugin workspace; run mx plugin from a project subdirectory".into());
+    }
+
+    let mut command = Command::new("/usr/bin/systemd-run");
+    command.args([
+        "--user",
+        "--scope",
+        "--quiet",
+        "--property=TasksMax=32",
+        "--property=MemoryMax=512M",
+        "--property=MemorySwapMax=0",
+        "--property=CPUQuota=100%",
+        "--property=RuntimeMaxSec=45s",
+        "--",
+        "/usr/bin/prlimit",
+        "--cpu=30",
+        "--as=536870912",
+        "--fsize=10485760",
+        "--nofile=64",
+        "--core=0",
+        "--",
+        "/usr/bin/bwrap",
+        "--unshare-all",
+        "--die-with-parent",
+    ]);
+    if network {
+        command.arg("--share-net");
+    }
+    command
+        .args([
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--ro-bind",
+            "/lib64",
+            "/lib64",
+            "--ro-bind",
+            "/etc",
+            "/etc",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--tmpfs",
+            "/home",
+            "--dir",
+            "/opt",
+            "--dir",
+            "/opt/mili",
+            "--ro-bind",
+        ])
+        .arg(&canonical_root)
+        .arg("/opt/mili/plugin");
+    command.args(["--tmpfs", "/workspace", "--remount-ro", "/workspace"]);
+    if workspace_access {
+        command.args(if workspace_write {
+            vec!["--bind"]
+        } else {
+            vec!["--ro-bind"]
+        });
+        command.arg(&workspace).arg("/workspace");
+    }
+    command.args([
+        "--clearenv",
+        "--setenv",
+        "PATH",
+        "/usr/bin:/bin",
+        "--setenv",
+        "HOME",
+        "/tmp",
+        "--setenv",
+        "TMPDIR",
+        "/tmp",
+        "--chdir",
+        if workspace_access {
+            "/workspace"
+        } else {
+            "/tmp"
+        },
+    ]);
+    let sandbox_entry = format!("/opt/mili/plugin/{entrypoint}");
+    if entrypoint.ends_with(".sh") {
+        command.arg("/usr/bin/sh").arg(&sandbox_entry);
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return Err("plugin entrypoint is not executable; mark it executable in the source repository".into());
+            }
+        }
+        command.arg(&sandbox_entry);
+    }
+    command.args(plugin_args);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        format!("could not start the systemd resource scope (systemd-run, prlimit, and Bubblewrap are required): {error}")
+    })?;
+    let (status, stdout, stderr) = wait_limited(&mut child, Duration::from_secs(40))?;
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    let mut result = format!(
+        "Plugin '{plugin_id}' exited with {}.\nNetwork: {}\nWorkspace: {}\nLimits: 32 tasks, 512 MiB total RAM, no swap, 1 CPU quota, 30 CPU seconds/process, 512 MiB address space/process, 10 MiB max file, 64 open files, 45s wall time.\n",
+        status
+            .code()
+            .map_or_else(|| "signal".into(), |code| code.to_string()),
+        if network { "granted" } else { "isolated" },
+        if workspace_write {
+            "read/write"
+        } else if workspace_access {
+            "read-only"
+        } else {
+            "not mounted"
+        }
+    );
+    if !stdout.is_empty() {
+        result.push_str("--- stdout ---\n");
+        result.push_str(&stdout);
+    }
+    if !stderr.is_empty() {
+        result.push_str("--- stderr ---\n");
+        result.push_str(&stderr);
+    }
+    if !status.success() {
+        return Err(result);
+    }
+    Ok(result)
+}
+
 fn sandbox_check() -> Result<String, String> {
     let host_home = std::env::var("HOME").unwrap_or_else(|_| "/home/unknown".into());
     let output = Command::new("bwrap")
@@ -637,7 +1272,28 @@ fn sandbox_check() -> Result<String, String> {
     if !stdout.contains("MILI_SANDBOX_PREFLIGHT_OK") {
         return Err("Bubblewrap preflight did not confirm filesystem and network isolation".into());
     }
-    Ok("Bubblewrap is available. Preflight passed: host home is hidden, /tmp is isolated and writable, and no external IPv4 route is exposed.\nThis checks the host sandbox primitives only; external plugin execution remains disabled until the runtime and permission broker are implemented.".into())
+    if !Path::new("/usr/bin/prlimit").is_file() {
+        return Err("/usr/bin/prlimit is required to enforce per-process resource limits".into());
+    }
+    let scope = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--property=TasksMax=32",
+            "--property=MemoryMax=512M",
+            "--property=MemorySwapMax=0",
+            "--property=CPUQuota=100%",
+            "--property=RuntimeMaxSec=2s",
+            "--",
+            "/usr/bin/true",
+        ])
+        .status()
+        .map_err(|error| format!("could not verify systemd user scopes: {error}"))?;
+    if !scope.success() {
+        return Err("systemd user scopes with TasksMax/MemoryMax are required; refusing to run plugins without cgroup limits".into());
+    }
+    Ok("Sandbox preflight passed: Bubblewrap namespaces and filesystem isolation; systemd cgroup limits (32 tasks, 512 MiB RAM, no swap, 1 CPU quota); prlimit CPU/address-space/file/open-file/core limits. Network is isolated by default. Plugin execution still requires a manifest entrypoint and explicit permission grants.".into())
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
@@ -663,21 +1319,22 @@ pub fn run_cli(args: &[String]) -> i32 {
                     .ok_or_else(|| format!("external plugin '{}' was not found", args[1]))?;
                 if args[0] == "permissions" {
                     Ok(format!(
-                        "Plugin: {}\nRequested: {}\nGranted: none\nStatus: denied until a sandboxed permission broker is available.",
+                        "Plugin: {}\nRequested: {}\nGranted: {}\nEnforceable: {}\nUnsupported: {}",
                         plugin.id,
-                        if plugin.requested_permissions.is_empty() { "none".into() } else { plugin.requested_permissions.join(", ") }
+                        if plugin.requested_permissions.is_empty() { "none".into() } else { plugin.requested_permissions.join(", ") },
+                        if plugin.granted_permissions.is_empty() { "none".into() } else { plugin.granted_permissions.join(", ") },
+                        SUPPORTED_PERMISSIONS.join(", "),
+                        plugin.requested_permissions.iter().filter(|p| !SUPPORTED_PERMISSIONS.contains(&p.as_str())).cloned().collect::<Vec<_>>().join(", ")
                     ))
                 } else {
                     Ok(describe_plugin(plugin))
                 }
             })
         }
-        Some("run") if args.len() == 2 => Err(format!(
-            "external plugin '{}' cannot run: sandboxed execution is not implemented; no plugin code was executed",
-            args[1]
-        )),
+        Some("grant" | "revoke") if args.len() == 3 => change_permission(&args[0], &args[1], &args[2]),
+        Some("run") if args.len() >= 2 => run_external(&args[1], &args[2..]),
         Some("install" | "remove" | "uninstall") => Err("specify at least one plugin name or source".into()),
-        Some(_) => Err("usage: mx plugin [marketplace|search|list|install|remove|info|permissions|registry|run]".into()),
+        Some(_) => Err("usage: mx plugin [marketplace|search|list|install|remove|info|permissions|grant|revoke|registry|run]".into()),
     };
     match result {
         Ok(output) => {
@@ -764,6 +1421,79 @@ permissions = ["network"]
     }
 
     #[test]
+    fn plugin_paths_reject_absolute_and_parent_components() {
+        assert!(validate_relative_path("bin/run.sh").is_ok());
+        assert!(validate_relative_path("../escape.sh").is_err());
+        assert!(validate_relative_path("bin/../../escape").is_err());
+        assert!(validate_relative_path("/tmp/run.sh").is_err());
+        assert!(validate_relative_path("").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_plugin_source_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("mili-plugin-symlink-{nonce}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("mili-plugin.toml"), "[plugin]").unwrap();
+        let outside = root.with_extension("outside");
+        std::fs::write(&outside, "sensitive").unwrap();
+        symlink(&outside, root.join("payload-link")).unwrap();
+        assert!(collect_local_files(&root).unwrap_err().contains("symlink"));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_plugin_tree_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("mili-plugin-git-tree-{nonce}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut init = git_command();
+        init.arg("-C").arg(&root).args(["init", "-q"]);
+        assert!(init.status().unwrap().success());
+        let outside = root.with_extension("outside");
+        std::fs::write(&outside, "outside").unwrap();
+        symlink(&outside, root.join("linked-file")).unwrap();
+        let mut add = git_command();
+        add.arg("-C").arg(&root).args(["add", "."]);
+        assert!(add.status().unwrap().success());
+        let mut commit = git_command();
+        commit
+            .env("GIT_AUTHOR_NAME", "MILI Test")
+            .env("GIT_AUTHOR_EMAIL", "mili-test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "MILI Test")
+            .env("GIT_COMMITTER_EMAIL", "mili-test@example.invalid")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-qm", "test"]);
+        assert!(commit.status().unwrap().success());
+        assert!(collect_git_files(&root).unwrap_err().contains("symlink"));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(outside);
+    }
+
+    #[test]
+    fn bounded_command_output_rejects_oversized_blobs() {
+        let mut command = Command::new("/usr/bin/head");
+        command.args(["-c", "1024", "/dev/zero"]);
+        assert!(
+            command_output_limited(&mut command, "read test blob", 16)
+                .unwrap_err()
+                .contains("16-byte output limit")
+        );
+    }
+
+    #[test]
     fn permissions_are_never_granted_during_installation() {
         let plugin = InstalledPlugin {
             id: "sample-tool".into(),
@@ -774,6 +1504,7 @@ permissions = ["network"]
             api_version: 1,
             source: "github:octocat/sample".into(),
             commit: None,
+            entrypoint: None,
             requested_permissions: vec!["network".into()],
             granted_permissions: Vec::new(),
         };

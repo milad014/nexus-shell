@@ -103,10 +103,9 @@ mx plugin permissions sample-plugin
 mx plugin remove sample-plugin
 ~~~
 
-An external repository must contain a root-level mili-plugin.toml manifest. MILI fetches GitHub repositories without checking out their worktree, reads only the manifest, records the resolved commit, and stores the manifest locally. Local-directory installation follows the same metadata-only path. Plugin-provided scripts, build files, hooks, and binaries are never run or copied during installation.
+An external repository must contain a root-level mili-plugin.toml manifest. MILI fetches GitHub sources without checkout or submodules, reads regular Git blobs by object ID, rejects symlinks and submodules, and records the resolved commit. Local source traversal also rejects symlinks. Source staging is bounded to 128 files, 5 MiB per file, and 20 MiB total; no install script or build hook is executed.
 
-Every external permission is denied by default. mx plugin permissions reports requested permissions and confirms that none are granted. mx plugin run deliberately refuses to execute external code until the sandbox and permission broker are implemented. The local registry is a user-managed alias list, not a centrally curated or signed public marketplace.
-Run `mx plugin sandbox-check` to test whether the host can provide the required Bubblewrap namespace, isolated home and temporary directories, and a network namespace without an external IPv4 route. This preflight does not execute plugins and does not enable any permission.
+Permissions are denied by default. `mx plugin grant ID PERMISSION` asks for interactive confirmation; `mx plugin revoke` removes a grant. Only `filesystem-read`, `filesystem-write`, and `network` are currently grantable. The workspace is not mounted unless explicitly granted, and the home directory cannot be mounted as a workspace. `mx plugin run ID` launches the declared entrypoint in Bubblewrap with isolated namespaces, read-only system/plugin mounts, cleared host environment, resource limits, and a wall-clock timeout. Run `mx plugin sandbox-check` to test the host's Bubblewrap support. This sandbox is a containment layer, not a guarantee that hostile code is harmless; avoid granting sensitive workspace or network access to untrusted publishers. The local registry is user-managed and not a signed marketplace.
 
 Available built-in plugins:
 
@@ -137,7 +136,7 @@ mx ports release PORT
 
 Process termination and port release require explicit confirmation. Port release uses `ss` to inspect listeners and `lsof` to resolve owning PIDs; install `iproute2` and `lsof` for full functionality. The HTTP workbench requires `curl` and stays inside the current terminal session. Use Left/Right to choose the method, Tab / Shift+Tab to move between fields, Enter to add a line in Headers or Body, F5 or Ctrl+Enter to send, PageUp/PageDown to scroll the response, and Esc to close the workbench.
 
-The built-in catalog remains auditable. External GitHub/local manifest ingestion and a user-managed source registry are implemented, but signatures, dependency resolution, a permission broker, and sandboxed plugin execution are not. MILI does not execute downloaded plugin code.
+The built-in catalog remains auditable. External GitHub/local manifest ingestion, bounded source staging, and sandboxed execution are implemented. Only filesystem-read, filesystem-write, and network are independently grantable; process-spawn, shell-execute, and environment-read are not separate enforceable grants. Arbitrary plugin code can still spawn child processes inside the sandbox, bounded by the 32-task cgroup limit; a network grant exposes the host network namespace rather than a per-domain allowlist. The runtime constrains processes with Bubblewrap namespaces and systemd cgroups, but this is not a guarantee against kernel or sandbox vulnerabilities. Signatures, dependency resolution, publisher verification, updates, rollback, and a full host-call API broker remain future work.
 
 ## Login-shell migration checklist
 

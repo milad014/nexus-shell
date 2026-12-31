@@ -2,7 +2,8 @@
 id = "hello-world"
 name = "Hello World"
 version = "0.1.0"
-description = "A minimal metadata-only MILI plugin manifest example."
+description = "A minimal sandboxed MILI plugin example."
 author = "MILI contributors"
 api_version = 1
 permissions = []
+entrypoint = "hello.sh"

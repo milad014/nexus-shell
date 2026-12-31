@@ -156,11 +156,20 @@ fn supports_legacy_backtick_command_substitution() {
 }
 
 fn mx_with_config(args: &[&str], config: &std::path::Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_mx"))
-        .args(args)
-        .env("MILI_CONFIG_HOME", config)
-        .output()
-        .expect("MILI command should launch")
+    mx_with_config_and_cwd(args, config, None)
+}
+
+fn mx_with_config_and_cwd(
+    args: &[&str],
+    config: &std::path::Path,
+    cwd: Option<&std::path::Path>,
+) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
+    command.args(args).env("MILI_CONFIG_HOME", config);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.output().expect("MILI command should launch")
 }
 
 #[test]
@@ -250,9 +259,11 @@ version = "1.2.3"
 description = "A harmless test plugin"
 author = "MILI tests"
 api_version = 1
-permissions = ["network", "filesystem-read"]
+permissions = ["network", "filesystem-read", "filesystem-write", "process-spawn"]
+entrypoint = "run.sh"
 "#;
     fs::write(source.join("mili-plugin.toml"), manifest).unwrap();
+    fs::write(source.join("run.sh"), "#!/bin/sh\necho plugin-sandbox-ok\ngrep -E 'Max cpu time|Max address space|Max open files|Max file size' /proc/self/limits\nif [ -f /workspace/Cargo.toml ]; then echo workspace-visible; else echo workspace-hidden; fi\nif touch /workspace/mili-plugin-probe 2>/dev/null; then echo workspace-write-ok; else echo workspace-write-denied; fi\n").unwrap();
     let marker = config.join("plugin-code-was-executed");
     fs::write(
         source.join("install.sh"),
@@ -328,19 +339,107 @@ permissions = ["network", "filesystem-read"]
     let info_text = String::from_utf8_lossy(&info.stdout);
     assert!(info_text.contains("1.2.3"));
     assert!(info_text.contains("network"));
-    assert!(info_text.contains("Execution: disabled"));
+    assert!(info_text.contains("Bubblewrap sandbox (permission-gated)"));
 
     let permissions = mx_with_config(&["plugin", "permissions", "sample-tool"], &config);
     assert!(permissions.status.success());
     let permission_text = String::from_utf8_lossy(&permissions.stdout);
     assert!(permission_text.contains("Granted: none"));
-    assert!(permission_text.contains("denied"));
+    assert!(permission_text.contains("filesystem-read"));
+    assert!(permission_text.contains("network"));
+    assert!(permission_text.contains("process-spawn"));
 
-    let run = mx_with_config(&["plugin", "run", "sample-tool"], &config);
-    assert!(!run.status.success());
-    assert!(
-        String::from_utf8_lossy(&run.stderr).contains("sandboxed execution is not implemented")
+    let noninteractive_grant =
+        mx_with_config(&["plugin", "grant", "sample-tool", "network"], &config);
+    assert!(!noninteractive_grant.status.success());
+    assert!(String::from_utf8_lossy(&noninteractive_grant.stderr).contains("interactive terminal"));
+    let unsupported_grant = mx_with_config(
+        &["plugin", "grant", "sample-tool", "process-spawn"],
+        &config,
     );
+    assert!(!unsupported_grant.status.success());
+    assert!(
+        String::from_utf8_lossy(&unsupported_grant.stderr).contains("not currently enforceable")
+    );
+
+    // A sandbox may not be available on restricted CI hosts. In that case the test
+    // still verifies metadata-only installation and the fail-closed runtime path.
+    let preflight = mx(&["plugin", "sandbox-check"], None);
+    if preflight.status.success() {
+        let run = mx_with_config(&["plugin", "run", "sample-tool"], &config);
+        assert!(
+            run.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let run_text = String::from_utf8_lossy(&run.stdout);
+        assert!(run_text.contains("plugin-sandbox-ok"));
+        assert!(run_text.contains("Max cpu time"));
+        assert!(run_text.contains("30"));
+        assert!(run_text.contains("536870912"));
+        assert!(run_text.contains("64"));
+        assert!(run_text.contains("workspace-hidden"));
+        assert!(run_text.contains("workspace-write-denied"));
+        assert!(run_text.contains("Network: isolated"));
+        assert!(!config.join("mili-plugin-probe").exists());
+
+        // Simulate an explicitly approved read-only workspace capability.
+        let state_path = config.join("mili/plugins.toml");
+        let state = fs::read_to_string(&state_path).unwrap();
+        fs::write(
+            &state_path,
+            state.replace(
+                "granted_permissions = []",
+                "granted_permissions = [\"filesystem-read\"]",
+            ),
+        )
+        .unwrap();
+        let workspace = std::env::current_dir().unwrap();
+        let read_run =
+            mx_with_config_and_cwd(&["plugin", "run", "sample-tool"], &config, Some(&workspace));
+        assert!(
+            read_run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&read_run.stderr)
+        );
+        assert!(String::from_utf8_lossy(&read_run.stdout).contains("workspace-visible"));
+        assert!(String::from_utf8_lossy(&read_run.stdout).contains("workspace-write-denied"));
+        assert!(
+            !workspace.join("mili-plugin-probe").exists(),
+            "read-only permission must not permit writes"
+        );
+
+        // Upgrade the explicit grant to read/write and verify the bind mount changes.
+        let state = fs::read_to_string(&state_path).unwrap();
+        fs::write(
+            &state_path,
+            state.replace("filesystem-read", "filesystem-write"),
+        )
+        .unwrap();
+        let write_run =
+            mx_with_config_and_cwd(&["plugin", "run", "sample-tool"], &config, Some(&workspace));
+        assert!(
+            write_run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&write_run.stderr)
+        );
+        assert!(workspace.join("mili-plugin-probe").exists());
+        fs::remove_file(workspace.join("mili-plugin-probe")).unwrap();
+    } else {
+        eprintln!(
+            "Skipping Bubblewrap execution assertions: sandbox preflight is unavailable on this host."
+        );
+        let run = mx_with_config(&["plugin", "run", "sample-tool"], &config);
+        assert!(!run.status.success());
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            error.contains("Bubblewrap")
+                || error.contains("systemd resource scope")
+                || error.contains("sandbox"),
+            "{error}"
+        );
+    }
     assert!(!marker.exists());
 
     let remove = mx_with_config(&["plugin", "remove", "sample-tool"], &config);

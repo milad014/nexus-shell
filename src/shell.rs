@@ -750,7 +750,7 @@ fn split_assignment(value: &str) -> Option<(&str, &str)> {
     Some((name, content))
 }
 
-fn execute_pipeline(pipeline: &language::Pipeline, background: bool) -> i32 {
+fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 {
     if pipeline.commands.len() == 1 {
         let words = expand_command_words(&pipeline.commands[0].words);
         let assignments = words
@@ -939,6 +939,15 @@ fn execute_pipeline(pipeline: &language::Pipeline, background: bool) -> i32 {
         });
     }
     status
+}
+
+fn execute_pipeline(pipeline: &language::Pipeline, background: bool) -> i32 {
+    let status = execute_pipeline_raw(pipeline, background);
+    if pipeline.negated && !background {
+        if status == 0 { 1 } else { 0 }
+    } else {
+        status
+    }
 }
 
 fn spawn_background_list(item: &language::ListItem) -> i32 {
@@ -1292,6 +1301,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["printf", "%s\\n", "hello world"]
         );
+    }
+
+    #[test]
+    fn pipeline_negation_inverts_exit_status() {
+        assert_eq!(run_command_code("! true"), 1);
+        assert_eq!(run_command_code("! false"), 0);
+        assert_eq!(run_command_code("! true && false"), 1);
     }
 
     #[test]

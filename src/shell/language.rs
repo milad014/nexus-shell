@@ -45,6 +45,7 @@ impl Word {
 pub enum TokenKind {
     Word(Word),
     Pipe,
+    Bang,
     AndIf,
     OrIf,
     Semicolon,
@@ -184,6 +185,13 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
             '|' => {
                 i += 1;
                 Some(TokenKind::Pipe)
+            }
+            '!' if chars
+                .get(i + 1)
+                .is_none_or(|(_, next)| next.is_whitespace()) =>
+            {
+                i += 1;
+                Some(TokenKind::Bang)
             }
             '&' if chars.get(i + 1).is_some_and(|(_, c)| *c == '&') => {
                 i += 2;
@@ -372,6 +380,7 @@ pub enum RedirectionKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pipeline {
     pub commands: Vec<Command>,
+    pub negated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -484,12 +493,16 @@ impl Parser<'_> {
     }
 
     fn parse_pipeline(&mut self) -> Result<Pipeline, SyntaxError> {
+        let negated = matches!(self.peek(), Some(TokenKind::Bang));
+        if negated {
+            self.take();
+        }
         let mut commands = vec![self.parse_command()?];
         while matches!(self.peek(), Some(TokenKind::Pipe)) {
             self.take();
             commands.push(self.parse_command()?);
         }
-        Ok(Pipeline { commands })
+        Ok(Pipeline { commands, negated })
     }
 
     fn parse_command(&mut self) -> Result<Command, SyntaxError> {
@@ -708,6 +721,19 @@ mod tests {
         assert_eq!(item.command.rest.len(), 2);
         assert_eq!(item.command.rest[0].0, ConditionalOperator::And);
         assert_eq!(item.command.rest[1].0, ConditionalOperator::Or);
+    }
+
+    #[test]
+    fn parser_supports_pipeline_negation_without_splitting_bang_inside_words() {
+        let script = parse("! false | cat; echo bang!word").unwrap();
+        let pipeline = &script.items[0].command.first;
+        assert!(pipeline.negated);
+        assert_eq!(pipeline.commands.len(), 2);
+        assert_eq!(
+            script.items[1].command.first.commands[0].words[1].literal(),
+            "bang!word"
+        );
+        assert!(parse("!").is_err());
     }
 
     #[test]

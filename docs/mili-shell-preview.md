@@ -24,6 +24,7 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Conditional execution with && and ||.
 - Background commands with &.
 - Input, output, append, and stderr redirections: <, >, >>, 2>.
+- Pipeline negation with a standalone !, for example ! grep -q needle file.
 - Environment expansion: $NAME, braced variable names, $?, and $$.
 - Unquoted field splitting on whitespace.
 - Filename expansion for unquoted *, ?, and bracket patterns.

@@ -12,7 +12,7 @@ A shell must preserve quote provenance and operator boundaries. Splitting comman
 The shell is separated into four stages:
 
 1. Lexer: produces typed tokens, preserves quote provenance, and reports byte-offset syntax errors.
-2. Parser: builds a typed AST for scripts, conditional lists, pipelines, commands, words, and redirections.
+2. Parser: builds a typed AST for scripts, conditional lists, negated pipelines, commands, words, and redirections.
 3. Expansion: handles environment variables, command substitution, leading tilde, unquoted field splitting, and unquoted filename patterns.
 4. Executor: runs commands and pipelines, applies redirections, evaluates conditional lists, and manages background process groups.
 

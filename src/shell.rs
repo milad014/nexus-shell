@@ -1472,12 +1472,13 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
 
     for (index, parsed) in pipeline.commands.iter().enumerate() {
         let pipeline_builtin = command_count > 1
-            && parsed
-                .words
-                .iter()
-                .map(|word| word.literal())
-                .find(|word| split_assignment(word).is_none())
-                .is_some_and(|word| is_builtin_name(&word));
+            && (parsed.words.is_empty() && !parsed.redirects.is_empty()
+                || parsed
+                    .words
+                    .iter()
+                    .map(|word| word.literal())
+                    .find(|word| split_assignment(word).is_none())
+                    .is_some_and(|word| is_builtin_name(&word)));
         let mut command;
         if pipeline_builtin {
             let executable = env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("mx"));

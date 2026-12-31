@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- Support redirection-only pipeline stages without attempting to launch an external command.
+
 ## 0.5.1
 
 - Execute redirection-only commands and assignment-prefixed pipeline builtins correctly.

@@ -1134,3 +1134,14 @@ fn assignment_prefixed_builtins_run_as_pipeline_stages() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn redirect_only_pipeline_stages_create_files() {
+    let dir = temp_dir("pipeline-redirect-only");
+    let output = mx(&["-c", "> first | cat; printf ok | > second"], Some(&dir));
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_to_string(dir.join("first")).unwrap(), "");
+    assert_eq!(fs::read_to_string(dir.join("second")).unwrap(), "");
+    fs::remove_dir_all(dir).unwrap();
+}

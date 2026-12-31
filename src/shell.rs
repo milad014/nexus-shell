@@ -10,6 +10,7 @@ use rustyline::history::DefaultHistory;
 use rustyline::validate::Validator;
 use rustyline::{Context, Editor, Helper};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -165,6 +166,23 @@ impl Validator for MiliHelper {}
 impl Helper for MiliHelper {}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const BREAK_STATUS: i32 = 254;
+const CONTINUE_STATUS: i32 = 253;
+
+thread_local! {
+    static LOOP_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+fn in_loop() -> bool {
+    LOOP_DEPTH.with(|depth| depth.get() > 0)
+}
+
+fn execute_loop_body(script: &language::Script) -> i32 {
+    LOOP_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let status = execute_script(script);
+    LOOP_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    status
+}
 
 fn prompt() -> String {
     let user = env::var("USER").unwrap_or_else(|_| "user".into());
@@ -186,10 +204,26 @@ fn builtin(args: &[String]) -> Option<i32> {
     let command = args.first()?.as_str();
     match command {
         "exit" | "quit" => Some(0),
+        "break" => {
+            if args.len() != 1 || !in_loop() {
+                eprintln!("mx: break: only valid without an argument inside a loop");
+                Some(2)
+            } else {
+                Some(BREAK_STATUS)
+            }
+        }
+        "continue" => {
+            if args.len() != 1 || !in_loop() {
+                eprintln!("mx: continue: only valid without an argument inside a loop");
+                Some(2)
+            } else {
+                Some(CONTINUE_STATUS)
+            }
+        }
         "help" => {
             println!("MILI Shell {VERSION} — experimental preview");
             println!(
-                "Builtins: cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, help, exit"
+                "Builtins: cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, break, continue, help, exit"
             );
             println!("Operators: |, &&, ||, ;, &, <, >, >>, 2>");
             println!("Expansion: $NAME, ${{NAME}}, $?, $$, and leading ~.");
@@ -1026,7 +1060,15 @@ fn execute_for_clause(clause: &language::ForClause) -> i32 {
         unsafe {
             env::set_var(&clause.variable, value);
         }
-        status = execute_script(&clause.body);
+        status = execute_loop_body(&clause.body);
+        match status {
+            BREAK_STATUS => return 0,
+            CONTINUE_STATUS => {
+                status = 0;
+                continue;
+            }
+            _ => {}
+        }
     }
     status
 }
@@ -1034,7 +1076,15 @@ fn execute_for_clause(clause: &language::ForClause) -> i32 {
 fn execute_while_clause(clause: &language::WhileClause) -> i32 {
     let mut status = 0;
     while execute_script(&clause.condition) == 0 {
-        status = execute_script(&clause.body);
+        status = execute_loop_body(&clause.body);
+        match status {
+            BREAK_STATUS => return 0,
+            CONTINUE_STATUS => {
+                status = 0;
+                continue;
+            }
+            _ => {}
+        }
     }
     status
 }
@@ -1072,6 +1122,9 @@ fn execute_script(script: &language::Script) -> i32 {
                 }
             }
         };
+        if matches!(status, BREAK_STATUS | CONTINUE_STATUS) {
+            return status;
+        }
         set_last_status(status);
     }
     status
@@ -1402,6 +1455,38 @@ mod tests {
         let script = format!("while test -e {path}; do rm {path}; done", path = path_text);
         assert_eq!(run_command_code(&script), 0);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn break_exits_for_loop_without_running_remaining_iterations() {
+        let path = std::env::temp_dir().join(format!("mili-break-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "for item in alpha beta gamma; do printf '%s,' $item >> {path}; break; done",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha,");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn continue_skips_remaining_commands_in_current_iteration() {
+        let path = std::env::temp_dir().join(format!("mili-continue-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "for item in alpha beta; do printf '%s,' $item >> {path}; continue; printf wrong >> {path}; done",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha,beta,");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn break_and_continue_outside_loops_fail() {
+        assert_eq!(run_command_code("break"), 2);
+        assert_eq!(run_command_code("continue"), 2);
     }
 
     #[test]

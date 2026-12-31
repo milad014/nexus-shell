@@ -44,7 +44,7 @@ Foreground pipelines run in their own process groups. MILI temporarily transfers
 
 ## Current shell-language limitations
 
-MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include case clauses, shell functions, arrays, subshell groups, here-documents, process substitution, arithmetic expansion, parameter modifiers with default values, and file-descriptor duplication such as 2>&1. for loops currently require an explicit in word list; positional parameters, break, and continue are not implemented. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
+MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include case clauses, shell functions, arrays, subshell groups, here-documents, process substitution, arithmetic expansion, parameter modifiers with default values, and file-descriptor duplication such as 2>&1. for loops currently require an explicit in word list; positional parameters and numbered break/continue levels are not implemented; plain break and continue are supported inside loops. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
 
 MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
 

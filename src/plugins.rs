@@ -1212,7 +1212,7 @@ fn run_external(plugin_id: &str, plugin_args: &[String]) -> Result<String, Strin
     let stdout = String::from_utf8_lossy(&stdout);
     let stderr = String::from_utf8_lossy(&stderr);
     let mut result = format!(
-        "Plugin '{plugin_id}' exited with {}.\nNetwork: {}\nWorkspace: {}\nLimits: 32 tasks, 512 MiB total RAM, no swap, 1 CPU quota, 30 CPU seconds/process, 512 MiB address space/process, 10 MiB max file, 64 open files, 45s wall time.\n",
+        "Sandbox: Bubblewrap + systemd user scope.\nPlugin '{plugin_id}' exited with {}.\nNetwork: {}\nWorkspace: {}\nLimits: 32 tasks, 512 MiB total RAM, no swap, 1 CPU quota, 30 CPU seconds/process, 512 MiB address space/process, 10 MiB max file, 64 open files, 45s wall time.\n",
         status
             .code()
             .map_or_else(|| "signal".into(), |code| code.to_string()),

@@ -1057,3 +1057,50 @@ granted_permissions = []
 
     fs::remove_dir_all(config).unwrap();
 }
+
+#[test]
+fn pipeline_builtins_support_redirection() {
+    let dir = temp_dir("pipeline-builtin-redirect");
+    let output = mx(&["-c", "pwd 2>&1 | cat"], Some(&dir));
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        dir.to_string_lossy()
+    );
+    let output = mx(&["-c", "pwd | cat > result"], Some(&dir));
+    assert!(output.status.success());
+    assert_eq!(
+        fs::read_to_string(dir.join("result")).unwrap().trim(),
+        dir.to_string_lossy()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn standalone_builtin_redirection_restores_descriptors() {
+    let dir = temp_dir("builtin-redirect");
+    let output = mx(&["-c", "pwd > result; pwd"], Some(&dir));
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        dir.to_string_lossy()
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("result")).unwrap().trim(),
+        dir.to_string_lossy()
+    );
+    let output = mx(
+        &["-c", "read value <<END\nhello\nEND\nprintf '%s' \"$value\""],
+        Some(&dir),
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"hello");
+    let output = mx(&["-c", "cd . > result; pwd"], Some(&dir));
+    assert!(output.status.success());
+    assert_eq!(fs::read_to_string(dir.join("result")).unwrap(), "");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        dir.to_string_lossy()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

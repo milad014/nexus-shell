@@ -1303,6 +1303,87 @@ fn split_assignment(value: &str) -> Option<(&str, &str)> {
     Some((name, content))
 }
 
+/// Restores the shell's standard descriptors even when a builtin returns early.
+struct BuiltinRedirections {
+    saved: [OwnedFd; 3],
+}
+
+impl BuiltinRedirections {
+    fn new() -> io::Result<Self> {
+        io::stdout().flush()?;
+        io::stderr().flush()?;
+        Ok(Self {
+            saved: [
+                nix::unistd::dup(io::stdin().as_fd()).map_err(io::Error::from)?,
+                nix::unistd::dup(io::stdout().as_fd()).map_err(io::Error::from)?,
+                nix::unistd::dup(io::stderr().as_fd()).map_err(io::Error::from)?,
+            ],
+        })
+    }
+
+    fn apply(redirects: &[language::Redirection]) -> io::Result<()> {
+        for redirect in redirects {
+            let target = expand_word(&redirect.target);
+            let fd = match redirect.kind {
+                language::RedirectionKind::Stdin => Some((File::open(target)?.into(), 0)),
+                language::RedirectionKind::Stdout | language::RedirectionKind::StdoutAppend => {
+                    Some((
+                        open_output(
+                            &target,
+                            redirect.kind == language::RedirectionKind::StdoutAppend,
+                        )?
+                        .into(),
+                        1,
+                    ))
+                }
+                language::RedirectionKind::Stderr => Some((open_output(&target, false)?.into(), 2)),
+                language::RedirectionKind::HereDoc => {
+                    let name = std::ffi::CString::new("mx-heredoc").unwrap();
+                    let fd = nix::sys::memfd::memfd_create(
+                        name.as_c_str(),
+                        nix::sys::memfd::MFdFlags::MFD_CLOEXEC,
+                    )
+                    .map_err(io::Error::from)?;
+                    let mut file = File::from(fd);
+                    let body = redirect.here_doc_body.as_deref().unwrap_or("");
+                    let body = if redirect.here_doc_expand {
+                        expand_text(body)
+                    } else {
+                        body.to_owned()
+                    };
+                    file.write_all(body.as_bytes())?;
+                    std::io::Seek::rewind(&mut file)?;
+                    Some((file.into(), 0))
+                }
+                language::RedirectionKind::StderrToStdout => {
+                    let stdout = nix::unistd::dup(io::stdout().as_fd()).map_err(io::Error::from)?;
+                    Some((stdout, 2))
+                }
+            };
+            if let Some((fd, target)) = fd {
+                match target {
+                    0 => nix::unistd::dup2_stdin(&fd),
+                    1 => nix::unistd::dup2_stdout(&fd),
+                    2 => nix::unistd::dup2_stderr(&fd),
+                    _ => unreachable!(),
+                }
+                .map_err(io::Error::from)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for BuiltinRedirections {
+    fn drop(&mut self) {
+        let _ = io::stdout().flush();
+        let _ = io::stderr().flush();
+        let _ = nix::unistd::dup2_stdin(&self.saved[0]);
+        let _ = nix::unistd::dup2_stdout(&self.saved[1]);
+        let _ = nix::unistd::dup2_stderr(&self.saved[2]);
+    }
+}
+
 fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 {
     let mut preexpanded_single_command = None;
     if pipeline.commands.len() == 1 {
@@ -1324,21 +1405,44 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             }
             return 0;
         }
-        if pipeline.commands[0].redirects.is_empty()
-            && let Some(status) = execute_function(&command_words[0], &command_words[1..])
-        {
-            return status;
-        }
-        if pipeline.commands[0].redirects.is_empty()
-            && let Some(status) = builtin(command_words)
-        {
+        let is_function = functions()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains_key(&command_words[0]);
+        if is_function || is_builtin_name(&command_words[0]) {
+            if pipeline.commands[0].redirects.is_empty() {
+                if is_function {
+                    return execute_function(&command_words[0], &command_words[1..]).unwrap_or(1);
+                }
+                for (key, value) in assignments {
+                    // SAFETY: shell execution is single-threaded.
+                    unsafe {
+                        env::set_var(key, value);
+                    }
+                }
+                return builtin(command_words).unwrap_or(1);
+            }
+            let _guard = match BuiltinRedirections::new() {
+                Ok(guard) => guard,
+                Err(error) => {
+                    eprintln!("mx: redirection: {error}");
+                    return 1;
+                }
+            };
+            if let Err(error) = BuiltinRedirections::apply(&pipeline.commands[0].redirects) {
+                eprintln!("mx: redirection: {error}");
+                return 1;
+            }
+            if is_function {
+                return execute_function(&command_words[0], &command_words[1..]).unwrap_or(1);
+            }
             for (key, value) in assignments {
-                // Assignments preceding a shell builtin persist in this shell.
+                // SAFETY: shell execution is single-threaded.
                 unsafe {
                     env::set_var(key, value);
                 }
             }
-            return status;
+            return builtin(command_words).unwrap_or(1);
         }
         preexpanded_single_command = Some(words);
     }
@@ -1355,7 +1459,6 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
 
     for (index, parsed) in pipeline.commands.iter().enumerate() {
         let pipeline_builtin = command_count > 1
-            && parsed.redirects.is_empty()
             && parsed
                 .words
                 .first()

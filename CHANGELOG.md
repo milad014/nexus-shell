@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Support redirections for standalone builtins and shell functions while preserving parent-shell state.
+- Restore standard file descriptors after builtin execution, including early returns.
+- Support builtin redirection inside pipelines and add regression tests.
+
 ## 0.4.4
 
 - Preserve left-to-right ordering for `2>&1` and stdout redirection, including pipeline stages.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2
+
+- Reject ambiguous redirect targets for builtins and external commands instead of joining fields into an unintended filename.
+
 ## 0.6.1
 
 - Support wait operands for known process IDs and job specifications, returning child status.

@@ -1358,6 +1358,23 @@ fn split_assignment(value: &str) -> Option<(&str, &str)> {
     Some((name, content))
 }
 
+fn redirection_target(redirect: &language::Redirection) -> io::Result<String> {
+    if matches!(
+        redirect.kind,
+        language::RedirectionKind::HereDoc | language::RedirectionKind::StderrToStdout
+    ) {
+        return Ok(String::new());
+    }
+    let fields = expand_command_words(std::slice::from_ref(&redirect.target));
+    if fields.len() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ambiguous redirect",
+        ));
+    }
+    Ok(fields.into_iter().next().unwrap())
+}
+
 /// Restores the shell's standard descriptors even when a builtin returns early.
 struct BuiltinRedirections {
     saved: [OwnedFd; 3],
@@ -1378,7 +1395,7 @@ impl BuiltinRedirections {
 
     fn apply(redirects: &[language::Redirection]) -> io::Result<()> {
         for redirect in redirects {
-            let target = expand_word(&redirect.target);
+            let target = redirection_target(redirect)?;
             let fd = match redirect.kind {
                 language::RedirectionKind::Stdin => Some((File::open(target)?.into(), 0)),
                 language::RedirectionKind::Stdout | language::RedirectionKind::StdoutAppend => {
@@ -1601,7 +1618,13 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             if redirect.kind == language::RedirectionKind::Stderr {
                 stderr_to_stdout = false;
             }
-            let target = expand_word(&redirect.target);
+            let target = match redirection_target(redirect) {
+                Ok(target) => target,
+                Err(error) => {
+                    eprintln!("mx: {error}");
+                    return 1;
+                }
+            };
             let opened = match redirect.kind {
                 language::RedirectionKind::Stdin => File::open(&target).map(Stdio::from),
                 language::RedirectionKind::HereDoc => {

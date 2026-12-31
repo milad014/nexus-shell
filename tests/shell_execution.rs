@@ -1161,3 +1161,21 @@ fn wait_accepts_job_specs_and_returns_child_status() {
     let output = mx(&["-c", "wait %999; printf '%s' $?"], None);
     assert!(String::from_utf8_lossy(&output.stdout).ends_with("127"));
 }
+
+#[test]
+fn ambiguous_redirects_fail_without_creating_joined_filename() {
+    let dir = temp_dir("ambiguous-redirect");
+    for command in [
+        "TARGET='a b'; pwd > $TARGET",
+        "TARGET='a b'; printf x > $TARGET",
+    ] {
+        let output = mx(&["-c", command], Some(&dir));
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ambiguous redirect"));
+    }
+    assert!(!dir.join("a b").exists());
+    let output = mx(&["-c", r#"TARGET='a b'; pwd > "$TARGET""#], Some(&dir));
+    assert!(output.status.success());
+    assert!(dir.join("a b").exists());
+    fs::remove_dir_all(dir).unwrap();
+}

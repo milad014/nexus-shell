@@ -27,7 +27,7 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - while loops with condition and body lists, including break and continue.
 - Background commands with &.
 - Input, output, append, and stderr redirections: <, >, >>, 2>, and `2>&1` (canonical `>file 2>&1` ordering).
-- Here-documents with `<<DELIMITER`; unquoted delimiters enable parameter/command expansion, while quoted delimiters preserve literal content. `<<-` tab stripping is not yet supported.
+- Here-documents with `<<DELIMITER`; unquoted delimiters enable parameter/command expansion, while quoted delimiters preserve literal content. `<<-` strips leading tabs from body and delimiter lines.
 - case/esac selection with alternative patterns and wildcard matching.
 - POSIX-style shell functions with positional parameters, return, and shift.
 - Pipeline negation with a standalone !, for example ! grep -q needle file.

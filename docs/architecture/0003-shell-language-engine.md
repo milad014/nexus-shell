@@ -50,7 +50,7 @@ Each foreground pipeline is placed in a process group. MILI transfers terminal f
 
 ## Known limitations
 
-if/then/elif/else/fi, explicit-word-list for loops, while loops, case/esac selection, and POSIX-style function definitions are supported as standalone list items. for loops do not yet support implicit positional parameters or numbered break/continue levels. Functions support `return` and `shift`; `$@` and `$*` currently join positional arguments with spaces. Arrays, subshells, tab-stripped here-documents, process substitution, advanced arithmetic operators and assignment expressions, parameter modifiers, advanced file-descriptor duplication and ordering combinations, full IFS semantics, and compound commands embedded in pipelines or conditional lists remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
+if/then/elif/else/fi, explicit-word-list for loops, while loops, case/esac selection, and POSIX-style function definitions are supported as standalone list items. for loops do not yet support implicit positional parameters or numbered break/continue levels. Functions support `return` and `shift`; `$@` and `$*` currently join positional arguments with spaces. Arrays, subshells, advanced arithmetic operators and assignment expressions, full here-document expansion semantics, process substitution, advanced arithmetic operators and assignment expressions, parameter modifiers, advanced file-descriptor duplication and ordering combinations, full IFS semantics, and compound commands embedded in pipelines or conditional lists remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
 
 ## Consequences
 

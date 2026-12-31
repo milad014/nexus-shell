@@ -281,6 +281,21 @@ fn performs_variable_expansion_field_splitting_and_command_substitution() {
 }
 
 #[test]
+fn strips_leading_tabs_from_here_document_with_double_less_than_dash() {
+    let directory = temp_dir("here-document-tabs");
+    let file = directory.join("body.txt");
+    let command = format!("cat <<-EOF > {}\n\tfirst\n\tsecond\n\tEOF", file.display());
+    let output = mx(&["-c", &command], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "first\nsecond\n");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn merges_stderr_into_redirected_stdout() {
     let directory = temp_dir("stderr-stdout-dup");
     let file = directory.join("combined.txt");

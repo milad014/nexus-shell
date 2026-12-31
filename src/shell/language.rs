@@ -56,6 +56,7 @@ pub enum TokenKind {
     RightBrace,
     Ampersand,
     HereDoc,
+    HereDocStrip,
     HereDocBody(String),
     RedirectIn,
     RedirectOut,
@@ -156,8 +157,9 @@ fn backtick_substitution_end(chars: &[(usize, char)], start: usize) -> Result<us
 pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
     let chars: Vec<(usize, char)> = input.char_indices().collect();
     let mut tokens = Vec::new();
-    let mut pending_heredocs: Vec<String> = Vec::new();
+    let mut pending_heredocs: Vec<(String, bool)> = Vec::new();
     let mut awaiting_heredoc_delimiter = false;
+    let mut awaiting_heredoc_strip = false;
     let mut i = 0;
 
     while i < chars.len() {
@@ -165,7 +167,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
         if ch == '\n' {
             i += 1;
             if !pending_heredocs.is_empty() {
-                for delimiter in std::mem::take(&mut pending_heredocs) {
+                for (delimiter, strip_tabs) in std::mem::take(&mut pending_heredocs) {
                     let mut body = String::new();
                     let mut found = false;
                     while i < chars.len() {
@@ -175,14 +177,23 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
                         }
                         let line: String = chars[line_start..i].iter().map(|(_, ch)| *ch).collect();
                         let normalized = line.strip_suffix('\r').unwrap_or(&line);
-                        if normalized == delimiter {
+                        let comparison = if strip_tabs {
+                            normalized.trim_start_matches('\t')
+                        } else {
+                            normalized
+                        };
+                        if comparison == delimiter {
                             found = true;
                             if i < chars.len() {
                                 i += 1;
                             }
                             break;
                         }
-                        body.push_str(&line);
+                        body.push_str(if strip_tabs {
+                            line.trim_start_matches('\t')
+                        } else {
+                            &line
+                        });
                         if i < chars.len() {
                             body.push('\n');
                             i += 1;
@@ -276,9 +287,18 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
                 i += 1;
                 Some(TokenKind::RightBrace)
             }
+            '<' if chars.get(i + 1).is_some_and(|(_, c)| *c == '<')
+                && chars.get(i + 2).is_some_and(|(_, c)| *c == '-') =>
+            {
+                i += 3;
+                awaiting_heredoc_delimiter = true;
+                awaiting_heredoc_strip = true;
+                Some(TokenKind::HereDocStrip)
+            }
             '<' if chars.get(i + 1).is_some_and(|(_, c)| *c == '<') => {
                 i += 2;
                 awaiting_heredoc_delimiter = true;
+                awaiting_heredoc_strip = false;
                 Some(TokenKind::HereDoc)
             }
             '<' => {
@@ -431,8 +451,9 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
         }
         if consumed {
             if awaiting_heredoc_delimiter {
-                pending_heredocs.push(word.literal());
+                pending_heredocs.push((word.literal(), awaiting_heredoc_strip));
                 awaiting_heredoc_delimiter = false;
+                awaiting_heredoc_strip = false;
             }
             tokens.push(Token {
                 kind: TokenKind::Word(word),
@@ -948,7 +969,7 @@ impl Parser<'_> {
                         words.push(word);
                     }
                 }
-                Some(TokenKind::HereDoc) => {
+                Some(TokenKind::HereDoc | TokenKind::HereDocStrip) => {
                     let token = self.take().expect("peeked token exists");
                     let Some(Token {
                         kind: TokenKind::Word(target),
@@ -1193,6 +1214,20 @@ mod tests {
         assert_eq!(redirect.kind, RedirectionKind::HereDoc);
         assert_eq!(redirect.here_doc_body.as_deref(), Some("hello\nworld\n"));
         assert!(parse("cat <<EOF\nmissing terminator\n").is_err());
+    }
+
+    #[test]
+    fn here_document_strip_operator_removes_leading_tabs_from_body_and_delimiter() {
+        let script = parse("cat <<-EOF\n\tfirst\n\tsecond\n\tEOF\n").unwrap();
+        let CommandNode::AndOr(command) = &script.items[0].command else {
+            panic!("expected command");
+        };
+        assert_eq!(
+            command.first.commands[0].redirects[0]
+                .here_doc_body
+                .as_deref(),
+            Some("first\nsecond\n")
+        );
     }
 
     #[test]

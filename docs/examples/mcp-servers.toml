@@ -1,0 +1,12 @@
+# Copy to ~/.config/mili/mcp-servers.toml
+# Commands must be absolute executable paths. Arguments are passed directly; no shell is used.
+[servers.local-memory]
+command = "/home/YOUR_USER/.local/bin/mx"
+args = ["mcp", "serve"]
+enabled = true
+
+# Example for another stdio MCP server:
+# [servers.filesystem]
+# command = "/absolute/path/to/mcp-server-filesystem"
+# args = ["/absolute/path/to/allowed/project"]
+# enabled = true

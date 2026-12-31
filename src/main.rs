@@ -3,6 +3,7 @@ mod agent_manager;
 mod devtools;
 mod llm;
 mod mcp;
+mod mcp_client;
 mod memory;
 mod orchestrator;
 mod plugins;
@@ -70,7 +71,12 @@ fn help() {
     println!("  mx agent stop ID | stop-all   Stop one or all managed agents");
     println!("  mx agent logs ID [stdout|stderr] [--follow]  Read/follow agent output");
     println!("  mx agent sessions             List persisted Agent sessions");
-    println!("  mx agent run --goal TEXT [--provider ollama] [--model MODEL] [--max-steps N]");
+    println!("  mx agent run --goal TEXT [--workspace DIR] [--provider ollama] [--model MODEL]");
+    println!("  mx agent runs                  List saved Orchestration sessions");
+    println!("  mx agent resume RUN_ID [--max-steps N]  Resume a persisted orchestration");
+    println!(
+        "  mx mcp tools                   Discover tools from configured external MCP servers"
+    );
     println!("  mx audit [--limit N]          Show the durable activity audit log");
     println!("  mx mcp serve                  Run the local MCP stdio server");
     println!("  mx acp serve                  Run the Agent Client Protocol adapter");
@@ -313,7 +319,14 @@ fn agent_run_command(args: &[String], json_output: bool) -> ExitCode {
     let max_steps = option_value(args, "--max-steps")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(6);
-    match orchestrator::run(&provider, &model, &goal, max_steps) {
+    let workspace = option_value(args, "--workspace").unwrap_or_else(|| ".".into());
+    match orchestrator::run_in_workspace(
+        &provider,
+        &model,
+        &goal,
+        std::path::Path::new(&workspace),
+        max_steps,
+    ) {
         Ok(value) => {
             if json_output {
                 emit_json(true, &value.to_string(), None);
@@ -343,6 +356,88 @@ fn agent_run_command(args: &[String], json_output: bool) -> ExitCode {
     }
 }
 
+fn agent_resume_command(args: &[String], json_output: bool) -> ExitCode {
+    let Some(id) = args.first() else {
+        eprintln!("Usage: mx agent resume RUN_ID [--max-steps N]");
+        return ExitCode::from(2);
+    };
+    let max_steps = option_value(args, "--max-steps")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(6);
+    match orchestrator::resume(id, max_steps) {
+        Ok(value) => {
+            if json_output {
+                emit_json(true, &value.to_string(), None);
+            } else {
+                println!(
+                    "{}\nRun: {} | status: {} | steps: {}",
+                    value["content"].as_str().unwrap_or(""),
+                    id,
+                    value["status"].as_str().unwrap_or("unknown"),
+                    value["steps"]
+                );
+            }
+            if value["status"] == "completed" {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("MILI Agent Resume: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn mcp_command(args: &[String], json_output: bool) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("serve") => match mcp::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("MILI MCP: {error}");
+                ExitCode::from(1)
+            }
+        },
+        Some("tools") => match mcp_client::discover_tools() {
+            Ok(tools) => {
+                if json_output {
+                    emit_json(true, &serde_json::Value::Array(tools).to_string(), None);
+                } else if tools.is_empty() {
+                    println!(
+                        "No external MCP tools configured. Add servers to ~/.config/mili/mcp-servers.toml"
+                    );
+                } else {
+                    for tool in tools {
+                        println!(
+                            "{} - {}",
+                            tool["name"].as_str().unwrap_or("?"),
+                            tool["description"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                if json_output {
+                    emit_json(false, "null", Some(&error));
+                } else {
+                    eprintln!("MILI MCP Client: {error}");
+                }
+                ExitCode::from(1)
+            }
+        },
+        _ => {
+            eprintln!("Usage: mx mcp <serve|tools>");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn agent_command(args: &[String], json: bool) -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("list") => runtime::agents(),
@@ -362,17 +457,44 @@ fn agent_command(args: &[String], json: bool) -> ExitCode {
         Some("sessions") => runtime::agent_sessions(),
         Some("logs") => return agent_logs_command(&args[1..], json),
         Some("run") => return agent_run_command(&args[1..], json),
+        Some("resume") => return agent_resume_command(&args[1..], json),
+        Some("runs") => {
+            return match orchestrator::list_runs() {
+                Ok(value) => {
+                    if json {
+                        emit_json(true, &value.to_string(), None);
+                    } else {
+                        for run in value["runs"].as_array().into_iter().flatten() {
+                            println!(
+                                "{} | {} | steps={} | {}",
+                                run["id"].as_str().unwrap_or(""),
+                                run["status"].as_str().unwrap_or(""),
+                                run["steps"],
+                                run["goal"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("MILI Agent Runs: {error}");
+                    ExitCode::from(1)
+                }
+            };
+        }
         _ => {
             if json {
                 emit_json(
                     false,
                     "null",
                     Some(
-                        "Supported agent commands: list, status, spawn, stop, stop-all, sessions, logs, run",
+                        "Supported agent commands: list, status, spawn, stop, stop-all, sessions, logs, run, resume",
                     ),
                 );
             } else {
-                eprintln!("Usage: mx agent <list|status|spawn|stop|stop-all|sessions|logs|run>");
+                eprintln!(
+                    "Usage: mx agent <list|status|spawn|stop|stop-all|sessions|logs|run|runs|resume>"
+                );
             }
             return ExitCode::from(2);
         }
@@ -926,13 +1048,7 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        "mcp" if args.get(1).map(String::as_str) == Some("serve") => match mcp::serve() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("MILI MCP: {error}");
-                ExitCode::from(1)
-            }
-        },
+        "mcp" => mcp_command(&args[1..], json),
         "daemon" => daemon_command(&args[1..], json),
         "memory" => memory_command(&args[1..], json),
         "recall" => recall_command(&args[1..], json),

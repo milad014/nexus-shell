@@ -310,3 +310,15 @@ Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) be
 ## License
 
 MIT for MILI-authored code. Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+
+## Agent Orchestration
+
+MILI includes a bounded orchestration loop with dynamic stdio MCP tool discovery, one-time approvals for sensitive operations, workspace-scoped file tools, Bubblewrap-isolated shell execution, role-based specialist delegation, and resumable SQLite run state.
+
+- `mx mcp tools` discovers tools from `~/.config/mili/mcp-servers.toml`.
+- `mx agent run --goal TEXT --workspace DIR --model MODEL` starts a run.
+- `mx agent runs` lists persisted runs; `mx agent resume RUN_ID` continues an interrupted or step-limited run.
+- External MCP calls, shell execution, workspace writes and sensitive file reads require an interactive one-time approval. Non-interactive execution denies these operations.
+
+See `docs/architecture/0008-tool-permission-orchestration.md` and `docs/examples/mcp-servers.toml`.

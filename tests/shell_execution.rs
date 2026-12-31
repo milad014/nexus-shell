@@ -1,7 +1,9 @@
 use std::{
     fs,
+    io::Write,
+    os::unix::process::CommandExt,
     path::PathBuf,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -22,6 +24,74 @@ fn temp_dir(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("mili-{label}-{}-{nonce}", std::process::id()));
     fs::create_dir_all(&path).expect("temporary directory should be created");
     path
+}
+
+#[test]
+fn login_argv0_runs_loginrc_and_sets_login_environment_for_c_commands() {
+    let directory = temp_dir("login-command");
+    let config = directory.join("config");
+    fs::create_dir_all(config.join("mili")).unwrap();
+    fs::write(
+        config.join("mili/loginrc"),
+        "export MILI_LOGIN_TEST=loginrc-loaded\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
+    command
+        .arg0("-mx")
+        .args([
+            "-c",
+            r#"printf '%s|%s|%s' "$MILI_LOGIN_SHELL" "$SHELL" "$MILI_LOGIN_TEST""#,
+        ])
+        .env("MILI_CONFIG_HOME", &config);
+    let output = command.output().unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("1|{}|loginrc-loaded", env!("CARGO_BIN_EXE_mx"))
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn login_argv0_reads_noninteractive_script_from_stdin() {
+    let directory = temp_dir("login-stdin");
+    let config = directory.join("config");
+    fs::create_dir_all(config.join("mili")).unwrap();
+    fs::write(
+        config.join("mili/loginrc"),
+        "export MILI_LOGIN_TEST=stdin-loginrc\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
+    command
+        .arg0("-mx")
+        .env("MILI_CONFIG_HOME", &config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"printf '%s|%s' \"$MILI_LOGIN_SHELL\" \"$MILI_LOGIN_TEST\"\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1|stdin-loginrc");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn explicit_login_flag_rejects_non_tty_invocation() {
+    let output = mx(&["--login"], None);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("requires an interactive terminal"));
 }
 
 #[test]

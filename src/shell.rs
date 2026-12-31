@@ -12,7 +12,7 @@ use rustyline::{Context, Editor, Helper};
 use std::borrow::Cow;
 use std::env;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{ChildStdout, Command, ExitCode, Stdio};
@@ -1019,18 +1019,25 @@ pub fn run_command(command_line: &str) -> ExitCode {
     ExitCode::from(run_command_code(command_line) as u8)
 }
 
-fn startup_path() -> PathBuf {
-    let config_home = env::var_os("MILI_CONFIG_HOME")
+fn config_directory() -> PathBuf {
+    env::var_os("MILI_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    config_home.join("mili").join("milirc")
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("mili")
 }
 
-fn run_startup_file() {
-    let path = startup_path();
-    let Ok(contents) = std::fs::read_to_string(&path) else {
+fn startup_path() -> PathBuf {
+    config_directory().join("milirc")
+}
+
+fn login_startup_path() -> PathBuf {
+    config_directory().join("loginrc")
+}
+
+fn run_startup_file(path: &std::path::Path) {
+    let Ok(contents) = std::fs::read_to_string(path) else {
         return;
     };
     match language::parse(&contents) {
@@ -1059,10 +1066,47 @@ fn history_path() -> PathBuf {
     data_home.join("shell_history")
 }
 
-pub fn run_interactive() -> ExitCode {
-    println!("MILI Shell {VERSION} — experimental preview");
-    println!("Type 'help' for builtins; 'exit' to return to your current shell.");
-    run_startup_file();
+fn initialize_login_environment() {
+    if let Ok(executable) = env::current_exe() {
+        // This is set before command execution; the shell runtime is single-threaded here.
+        unsafe { env::set_var("SHELL", executable) };
+    }
+    // Child processes can distinguish a MILI login session from a nested interactive shell.
+    unsafe { env::set_var("MILI_LOGIN_SHELL", "1") };
+}
+
+pub fn run_login_command(command_line: &str) -> ExitCode {
+    initialize_login_environment();
+    run_startup_file(&login_startup_path());
+    run_command(command_line)
+}
+
+pub fn run_login_stdin() -> ExitCode {
+    initialize_login_environment();
+    run_startup_file(&login_startup_path());
+    let mut script = String::new();
+    if let Err(error) = io::stdin().read_to_string(&mut script) {
+        eprintln!("mx: cannot read login shell input: {error}");
+        return ExitCode::from(1);
+    }
+    run_command(&script)
+}
+
+pub fn run_interactive(login_mode: bool) -> ExitCode {
+    if login_mode {
+        initialize_login_environment();
+        run_startup_file(&login_startup_path());
+    }
+    println!(
+        "MILI Shell {VERSION}{}",
+        if login_mode {
+            " — login session (experimental)"
+        } else {
+            " — experimental preview"
+        }
+    );
+    println!("Type 'help' for builtins; 'exit' to leave MILI.");
+    run_startup_file(&startup_path());
 
     let path = history_path();
     if let Some(parent) = path.parent()

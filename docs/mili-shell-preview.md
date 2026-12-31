@@ -1,11 +1,12 @@
 # MILI Shell and Terminal Workspace
 
-MILI starts in its split-pane terminal workspace when launched without arguments from an interactive terminal. The standalone line-oriented shell remains available with mx shell.
+MILI starts its line-oriented shell when launched without arguments from an interactive terminal. The split-pane terminal workspace is available explicitly with mx ui. Use mx --login to request explicit login mode; a login shell invocation also enters the interactive shell when attached to a TTY.
 
 ## Start
 
 ~~~bash
 mx
+mx --login
 mx ui
 mx shell
 mx -c 'printf "%s\\n" "hello from MILI"'
@@ -31,6 +32,8 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Assignment prefixes such as NAME=value command.
 - Comments beginning with # at a token boundary.
 - Startup commands from ~/.config/mili/milirc.
+- Login-only startup commands from ~/.config/mili/loginrc, loaded before milirc.
+- Login sessions export MILI_LOGIN_SHELL=1 and set SHELL to the running mx executable.
 - Script execution with mx run FILE and sourcing with source FILE.
 
 Built-ins include cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, help, and exit.
@@ -41,7 +44,9 @@ Foreground pipelines run in their own process groups. MILI temporarily transfers
 
 MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include compound commands such as if/for/while/case, shell functions, arrays, subshell groups, here-documents, process substitution, arithmetic expansion, parameter modifiers with default values, and file-descriptor duplication such as 2>&1. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
 
-Keep Zsh as the account's login shell until the compatibility and security checklist below is completed.
+MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
+
+Login startup order: when invoked as a login shell (argv[0] begins with '-' or with mx --login), MILI sets SHELL to the running mx executable, exports MILI_LOGIN_SHELL=1, and evaluates ~/.config/mili/loginrc before the interactive milirc. A login invocation with -c runs the command after loginrc; a non-interactive login invocation without arguments reads a MILI script from stdin. These are MILI-language files, not Bash/Zsh profile files; MILI does not source /etc/profile, ~/.profile, ~/.bash_profile, or ~/.zprofile.
 
 ## Terminal workspace
 

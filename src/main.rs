@@ -73,9 +73,11 @@ fn help() {
     println!("  mx feedback last --correct|--wrong [--note TEXT]");
     println!();
     println!("SHELL PREVIEW:");
-    println!("  mx shell                      Start the experimental MILI shell");
+    println!("  mx                            Start the interactive MILI shell");
+    println!("  mx --login                    Start MILI in explicit login mode");
+    println!("  mx shell                      Start the interactive MILI shell");
+    println!("  mx ui                         Start the split-pane terminal workspace");
     println!("  mx parse <command>            Print the parsed shell AST");
-    println!("  mx ui                         Start the MILI split-pane workspace");
     println!("  mx plugin marketplace|search <query> Browse plugin catalogs");
     println!("  mx plugin install <name|github:OWNER/REPO[@REF]|PATH>");
     println!("  mx plugin registry [list|add|remove] Manage local plugin sources");
@@ -103,7 +105,7 @@ fn help() {
 
 fn doctor(json: bool) -> ExitCode {
     let checks = [
-        ("zsh", command_exists("zsh")),
+        ("POSIX sh", command_exists("sh")),
         ("git", command_exists("git")),
         ("cargo", command_exists("cargo")),
         ("curl", command_exists("curl")),
@@ -607,16 +609,29 @@ fn transcribe_command(args: &[String], json_output: bool) -> ExitCode {
     )
 }
 
+fn should_start_interactive_shell(args: &[String], stdin_is_terminal: bool) -> bool {
+    stdin_is_terminal && (args.is_empty() || (args.len() == 1 && args[0] == "--login"))
+}
+
+fn is_login_invocation(argv0: &std::ffi::OsStr) -> bool {
+    std::path::Path::new(argv0)
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('-'))
+}
+
 fn main() -> ExitCode {
+    let argv0 = env::args_os().next().unwrap_or_default();
+    let login_mode = is_login_invocation(&argv0);
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.is_empty() && std::io::stdin().is_terminal() {
-        return match workspace::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("mx: workspace: {error}");
-                ExitCode::from(1)
-            }
-        };
+    let explicit_login = args.len() == 1 && args[0] == "--login";
+    let login_mode = login_mode || explicit_login;
+    let stdin_is_terminal = std::io::stdin().is_terminal();
+    if should_start_interactive_shell(&args, stdin_is_terminal) {
+        return shell::run_interactive(login_mode);
+    }
+    if explicit_login && !stdin_is_terminal {
+        eprintln!("mx: --login requires an interactive terminal");
+        return ExitCode::from(2);
     }
     let json = args.iter().any(|arg| arg == "--json");
     if args.first().map(String::as_str) == Some("-c") {
@@ -624,7 +639,14 @@ fn main() -> ExitCode {
             eprintln!("Usage: mx -c \"COMMAND\"");
             return ExitCode::from(2);
         };
-        return shell::run_command(command_line);
+        return if login_mode {
+            shell::run_login_command(command_line)
+        } else {
+            shell::run_command(command_line)
+        };
+    }
+    if login_mode && args.is_empty() && !stdin_is_terminal {
+        return shell::run_login_stdin();
     }
     let command = args.first().map(String::as_str).unwrap_or("help");
     match command {
@@ -637,7 +659,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "doctor" => doctor(json),
-        "shell" => shell::run_interactive(),
+        "shell" => shell::run_interactive(false),
         "ui" | "workspace" => match workspace::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -701,7 +723,32 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::json_escape;
+    use super::{is_login_invocation, json_escape, should_start_interactive_shell};
+
+    #[test]
+    fn interactive_tty_without_arguments_starts_mili_shell() {
+        assert!(should_start_interactive_shell(&[], true));
+    }
+
+    #[test]
+    fn leading_dash_argv0_is_detected_as_login_invocation() {
+        use std::ffi::OsStr;
+        assert!(is_login_invocation(OsStr::new("-mx")));
+        assert!(!is_login_invocation(OsStr::new("mx")));
+        assert!(!is_login_invocation(OsStr::new("/usr/bin/mx")));
+    }
+
+    #[test]
+    fn explicit_login_mode_requires_tty() {
+        assert!(should_start_interactive_shell(&["--login".into()], true));
+        assert!(!should_start_interactive_shell(&["--login".into()], false));
+    }
+
+    #[test]
+    fn non_interactive_invocation_does_not_enter_readline() {
+        assert!(!should_start_interactive_shell(&[], false));
+        assert!(!should_start_interactive_shell(&["version".into()], true));
+    }
 
     #[test]
     fn json_escape_handles_quotes_slashes_and_control_characters() {

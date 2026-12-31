@@ -38,7 +38,7 @@ Principles:
 
 - Linux x86_64 (current integration target)
 - Rust toolchain with Edition 2024 support
-- Zsh (optional, for shell integration)
+- Zsh (optional, only for the legacy Zsh integration)
 - curl and gzip (model installation)
 - ffmpeg (transcribing audio files)
 - alsa-utils / arecord (microphone recording)
@@ -47,7 +47,7 @@ On Ubuntu:
 
 ~~~bash
 sudo apt update
-sudo apt install -y build-essential curl gzip ffmpeg alsa-utils zsh
+sudo apt install -y build-essential curl gzip ffmpeg alsa-utils
 ~~~
 
 ### Build and install
@@ -72,8 +72,10 @@ mx project analyze
 mx memory status
 mx daemon start
 mx agent status
-mx shell
+mx
+mx --login
 mx ui
+mx shell
 mx plugin marketplace
 mx plugin install history autocomplete autosuggestions syntax-highlighting context-awareness http-client process-manager port-manager workflow-recorder
 mx plugin registry add sample github:OWNER/REPOSITORY
@@ -89,7 +91,7 @@ mx workflow init release-check
 mx workflow run release-check --dry-run --set=package_manager=npm
 ~~~
 
-Launching mx in an interactive terminal starts the PTY-backed split-pane workspace. Use mx shell for the line-oriented shell, mx -c for one-shot commands, and mx run for script files. The workspace includes a searchable Command Palette and nested split groups, so horizontal and vertical splits can coexist. Built-in developer tools include project context, an interactive HTTP request builder, process and port management, and a parameterized workflow engine with dry-run and conditional steps. See the [MILI Shell guide](docs/mili-shell-preview.md) for shortcuts, plugin management, commands, and compatibility limits. The [MILI landing page](docs/index.html) is prepared for GitHub Pages. To publish it, open repository Settings → Pages → Build and deployment, select **GitHub Actions** as the source, and push to `main`; the included workflow deploys `docs/` automatically.
+Launching mx in an interactive terminal starts the line-oriented MILI shell. Use mx --login to request explicit login mode, mx ui for the PTY-backed split-pane workspace, mx -c for one-shot commands, and mx run for script files. MILI is still an incremental shell and is not yet a complete POSIX/Bash replacement; keep Zsh as the account login shell until the compatibility and recovery checklist is complete. The workspace includes a searchable Command Palette and nested split groups, so horizontal and vertical splits can coexist. Built-in developer tools include project context, an interactive HTTP request builder, process and port management, and a parameterized workflow engine with dry-run and conditional steps. See the [MILI Shell guide](docs/mili-shell-preview.md) for shortcuts, plugin management, commands, and compatibility limits. The [MILI landing page](docs/index.html) is prepared for GitHub Pages. To publish it, open repository Settings → Pages → Build and deployment, select **GitHub Actions** as the source, and push to `main`; the included workflow deploys `docs/` automatically.
 
 To enable the optional Zsh integration, add this line to ~/.zshrc:
 

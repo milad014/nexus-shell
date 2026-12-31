@@ -1,14 +1,14 @@
-# NEXUS system architecture
+# MILI system architecture
 
 ## Goals
 
-NEXUS is a local-first developer environment with a small core and independently evolvable capabilities. It should be useful without a cloud model, preserve the user's existing shell, and provide stable interfaces for future agents.
+MILI is a local-first developer environment with a small core and independently evolvable capabilities. It should be useful without a cloud model, preserve the user's existing shell, and provide stable interfaces for future agents.
 
 ## Current components
 
 ### CLI
 
-The nx binary is the user-facing entry point. It handles diagnostics, project inspection, memory operations, speech-to-text, and Agent Runtime lifecycle commands.
+The mx binary is the user-facing entry point. It handles diagnostics, project inspection, memory operations, speech-to-text, and Agent Runtime lifecycle commands.
 
 ### Zsh integration
 
@@ -29,7 +29,7 @@ The runtime is a separate process reached through a per-user Unix domain socket.
 ## Data flow
 
 ~~~text
-Zsh hooks ──> nx memory record ──> SQLite
+Zsh hooks ──> mx memory record ──> SQLite
                                      ▲
 CLI recall / insights ───────────────┤
                                      │
@@ -42,7 +42,7 @@ Audio file ─> FFmpeg ─┘
 
 ## Trust boundaries
 
-- Shell capture is opt-out through nx memory pause, and secret-pattern filtering is applied before persistence.
+- Shell capture is opt-out through mx memory pause, and secret-pattern filtering is applied before persistence.
 - Speech recognition is local; audio is not sent to an external service.
 - The runtime exposes named methods, not arbitrary command execution.
 - Suggestions are advisory and are never automatically executed.

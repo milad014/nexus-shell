@@ -20,7 +20,7 @@ pub struct SpeechResult {
 }
 
 fn data_root() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("NEXUS_DATA_HOME") {
+    if let Some(path) = env::var_os("MILI_DATA_HOME").or_else(|| env::var_os("NEXUS_DATA_HOME")) {
         return Ok(PathBuf::from(path));
     }
     if let Some(path) = env::var_os("XDG_DATA_HOME") {
@@ -161,11 +161,11 @@ struct Engine {
 impl Engine {
     fn load(language: &str) -> Result<Self, String> {
         if !matches!(language, "fa") {
-            return Err("The installed NEXUS TinyASR pack currently supports Persian (fa).".into());
+            return Err("The installed MILI TinyASR pack currently supports Persian (fa).".into());
         }
         let (asr_path, vad_path) = model_paths()?;
         if !asr_path.is_file() || !vad_path.is_file() {
-            return Err("TinyASR models are missing. Run: nx speech install --pack fa".into());
+            return Err("TinyASR models are missing. Run: mx speech install --pack fa".into());
         }
 
         let asr = fs::read(&asr_path)
@@ -191,7 +191,7 @@ impl Engine {
     fn finish(&self, mut transcriber: Transcription<'_>) -> SpeechResult {
         transcriber.finish();
         let mut words = Vec::new();
-        while let Some(piece) = transcriber.next() {
+        for piece in transcriber {
             words.extend(piece);
         }
         let text = format_words(&words);
@@ -230,8 +230,10 @@ fn feed_f32<R: Read>(reader: &mut R, transcriber: &mut Transcription<'_>) -> Res
             continue;
         }
         let samples = pending[..complete]
-            .chunks_exact(4)
-            .map(|sample| f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|sample| f32::from_le_bytes(*sample))
             .collect::<Vec<_>>();
         transcriber.push(&samples);
         pending.drain(..complete);
@@ -258,8 +260,10 @@ fn feed_s16<R: Read>(reader: &mut R, transcriber: &mut Transcription<'_>) -> Res
             continue;
         }
         let samples = pending[..complete]
-            .chunks_exact(2)
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample) as f32 / 32768.0)
             .collect::<Vec<_>>();
         transcriber.push(&samples);
         pending.drain(..complete);

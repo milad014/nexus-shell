@@ -1,5 +1,5 @@
 [package]
-name = "nexus"
+name = "mili"
 version = "0.3.0"
 edition = "2024"
 description = "An agent-native developer environment for the terminal"
@@ -9,9 +9,18 @@ license = "MIT AND Apache-2.0"
 serde_json = "1.0"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 tinyasr = { path = "vendor/tinyasr", features = ["c-api"] }
+rustyline = "19.0.0"
+ratatui = "0.30.2"
+crossterm = "0.29.0"
+toml = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+nix = { version = "0.32.0", features = ["process", "term", "signal"] }
+portable-pty = "0.9.0"
+vt100 = "0.18.1"
+glob = "0.3.4"
 
 [[bin]]
-name = "nx"
+name = "mx"
 path = "src/main.rs"
 
 [profile.release]

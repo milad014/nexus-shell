@@ -1,0 +1,749 @@
+//! MILI shell language front-end.
+//!
+//! Lexing and parsing are intentionally independent from process execution.
+//! Word fragments retain quote provenance so expansion can be implemented
+//! correctly in a later phase (for example, variables inside single quotes
+//! must not be expanded).
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuoteMode {
+    Unquoted,
+    Single,
+    Double,
+    Escaped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordPart {
+    pub text: String,
+    pub quote: QuoteMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Word {
+    pub parts: Vec<WordPart>,
+}
+
+impl Word {
+    fn push(&mut self, text: impl Into<String>, quote: QuoteMode) {
+        let text = text.into();
+        if let Some(last) = self.parts.last_mut()
+            && last.quote == quote
+        {
+            last.text.push_str(&text);
+        } else {
+            self.parts.push(WordPart { text, quote });
+        }
+    }
+
+    pub fn literal(&self) -> String {
+        self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenKind {
+    Word(Word),
+    Pipe,
+    AndIf,
+    OrIf,
+    Semicolon,
+    Ampersand,
+    RedirectIn,
+    RedirectOut,
+    RedirectAppend,
+    RedirectErr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxError {
+    pub message: String,
+    pub offset: usize,
+}
+
+impl std::fmt::Display for SyntaxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} at byte {}", self.message, self.offset)
+    }
+}
+
+impl std::error::Error for SyntaxError {}
+
+fn syntax_error(message: impl Into<String>, offset: usize) -> SyntaxError {
+    SyntaxError {
+        message: message.into(),
+        offset,
+    }
+}
+
+fn command_substitution_end(chars: &[(usize, char)], start: usize) -> Result<usize, SyntaxError> {
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut index = start + 2;
+    while index < chars.len() {
+        let current = chars[index].1;
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        if current as u32 == 92 && quote != Some(char::from(39)) {
+            escaped = true;
+            index += 1;
+            continue;
+        }
+        if let Some(active_quote) = quote {
+            if current == active_quote {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if current as u32 == 39 || current as u32 == 34 {
+            quote = Some(current);
+        } else if current == '(' {
+            depth += 1;
+        } else if current == ')' {
+            depth -= 1;
+            if depth == 0 {
+                return Ok(index + 1);
+            }
+        }
+        index += 1;
+    }
+    Err(syntax_error(
+        "unterminated command substitution",
+        chars[start].0,
+    ))
+}
+
+fn backtick_substitution_end(chars: &[(usize, char)], start: usize) -> Result<usize, SyntaxError> {
+    let mut escaped = false;
+    let mut index = start + 1;
+    while index < chars.len() {
+        let current = chars[index].1;
+        if escaped {
+            escaped = false;
+        } else if current as u32 == 92 {
+            escaped = true;
+        } else if current as u32 == 96 {
+            return Ok(index + 1);
+        }
+        index += 1;
+    }
+    Err(syntax_error(
+        "unterminated backtick substitution",
+        chars[start].0,
+    ))
+}
+
+pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
+    let chars: Vec<(usize, char)> = input.char_indices().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let (offset, ch) = chars[i];
+        if ch == '\n' {
+            let needs_separator = matches!(
+                tokens.last().map(|token: &Token| &token.kind),
+                Some(TokenKind::Word(_))
+            );
+            if needs_separator {
+                tokens.push(Token {
+                    kind: TokenKind::Semicolon,
+                    offset,
+                });
+            }
+            i += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch == '#' {
+            while i < chars.len() && chars[i].1 != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        let operator = match ch {
+            '|' if chars.get(i + 1).is_some_and(|(_, c)| *c == '|') => {
+                i += 2;
+                Some(TokenKind::OrIf)
+            }
+            '|' => {
+                i += 1;
+                Some(TokenKind::Pipe)
+            }
+            '&' if chars.get(i + 1).is_some_and(|(_, c)| *c == '&') => {
+                i += 2;
+                Some(TokenKind::AndIf)
+            }
+            '&' => {
+                i += 1;
+                Some(TokenKind::Ampersand)
+            }
+            ';' => {
+                i += 1;
+                Some(TokenKind::Semicolon)
+            }
+            '<' => {
+                i += 1;
+                Some(TokenKind::RedirectIn)
+            }
+            '>' if chars.get(i + 1).is_some_and(|(_, c)| *c == '>') => {
+                i += 2;
+                Some(TokenKind::RedirectAppend)
+            }
+            '>' => {
+                i += 1;
+                Some(TokenKind::RedirectOut)
+            }
+            '2' if chars.get(i + 1).is_some_and(|(_, c)| *c == '>') => {
+                i += 2;
+                Some(TokenKind::RedirectErr)
+            }
+            _ => None,
+        };
+        if let Some(kind) = operator {
+            tokens.push(Token { kind, offset });
+            continue;
+        }
+
+        let mut word = Word::default();
+        let mut consumed = false;
+        while i < chars.len() {
+            let (word_offset, current) = chars[i];
+            if current.is_whitespace() || matches!(current, '|' | '&' | ';' | '<' | '>') {
+                break;
+            }
+            if current as u32 == 96 {
+                let end = backtick_substitution_end(&chars, i)?;
+                let substitution: String = chars[i..end].iter().map(|(_, ch)| ch).collect();
+                word.push(substitution, QuoteMode::Unquoted);
+                consumed = true;
+                i = end;
+                continue;
+            }
+            match current {
+                '$' if chars.get(i + 1).is_some_and(|(_, ch)| *ch == '(') => {
+                    let end = command_substitution_end(&chars, i)?;
+                    let substitution: String = chars[i..end].iter().map(|(_, ch)| ch).collect();
+                    word.push(substitution, QuoteMode::Unquoted);
+                    consumed = true;
+                    i = end;
+                }
+                '\'' => {
+                    consumed = true;
+                    i += 1;
+                    let mut value = String::new();
+                    let mut closed = false;
+                    while i < chars.len() {
+                        let c = chars[i].1;
+                        i += 1;
+                        if c == '\'' {
+                            closed = true;
+                            break;
+                        }
+                        value.push(c);
+                    }
+                    if !closed {
+                        return Err(syntax_error("unterminated single quote", word_offset));
+                    }
+                    // Preserve an empty quoted segment: it still creates an
+                    // argument even though its literal value is empty.
+                    word.parts.push(WordPart {
+                        text: value,
+                        quote: QuoteMode::Single,
+                    });
+                }
+                '"' => {
+                    consumed = true;
+                    i += 1;
+                    let mut value = String::new();
+                    let mut closed = false;
+                    let mut emitted_segment = false;
+                    while i < chars.len() {
+                        let c_offset = chars[i].0;
+                        let c = chars[i].1;
+                        i += 1;
+                        match c {
+                            '"' => {
+                                closed = true;
+                                break;
+                            }
+                            '\\' => {
+                                let Some((_, escaped)) = chars.get(i).copied() else {
+                                    return Err(syntax_error(
+                                        "trailing escape in double quote",
+                                        c_offset,
+                                    ));
+                                };
+                                if matches!(escaped, '"' | '\\' | '$' | '`' | '\n') {
+                                    if !value.is_empty() {
+                                        word.parts.push(WordPart {
+                                            text: std::mem::take(&mut value),
+                                            quote: QuoteMode::Double,
+                                        });
+                                        emitted_segment = true;
+                                    }
+                                    if escaped != '\n' {
+                                        word.push(escaped.to_string(), QuoteMode::Escaped);
+                                    }
+                                    i += 1;
+                                } else {
+                                    value.push('\\');
+                                }
+                            }
+                            _ => value.push(c),
+                        }
+                    }
+                    if !closed {
+                        return Err(syntax_error("unterminated double quote", word_offset));
+                    }
+                    if !value.is_empty() || !emitted_segment {
+                        word.parts.push(WordPart {
+                            text: value,
+                            quote: QuoteMode::Double,
+                        });
+                    }
+                }
+                '\\' => {
+                    consumed = true;
+                    i += 1;
+                    let Some((_, escaped)) = chars.get(i).copied() else {
+                        return Err(syntax_error("trailing escape", word_offset));
+                    };
+                    if escaped != '\n' {
+                        word.push(escaped.to_string(), QuoteMode::Escaped);
+                    }
+                    i += 1;
+                }
+                _ => {
+                    consumed = true;
+                    word.push(current.to_string(), QuoteMode::Unquoted);
+                    i += 1;
+                }
+            }
+        }
+        if consumed {
+            tokens.push(Token {
+                kind: TokenKind::Word(word),
+                offset,
+            });
+        } else {
+            i += 1;
+        }
+    }
+
+    Ok(tokens)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub words: Vec<Word>,
+    pub redirects: Vec<Redirection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirection {
+    pub kind: RedirectionKind,
+    pub target: Word,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectionKind {
+    Stdin,
+    Stdout,
+    StdoutAppend,
+    Stderr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pipeline {
+    pub commands: Vec<Command>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionalOperator {
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndOr {
+    pub first: Pipeline,
+    pub rest: Vec<(ConditionalOperator, Pipeline)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListItem {
+    pub command: AndOr,
+    pub background: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Script {
+    pub items: Vec<ListItem>,
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    tokens: Vec<Token>,
+    cursor: usize,
+    eof_offset: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<&TokenKind> {
+        self.tokens.get(self.cursor).map(|token| &token.kind)
+    }
+
+    fn take(&mut self) -> Option<Token> {
+        let token = self.tokens.get(self.cursor).cloned()?;
+        self.cursor += 1;
+        Some(token)
+    }
+
+    fn error_here(&self, message: impl Into<String>) -> SyntaxError {
+        let offset = self
+            .tokens
+            .get(self.cursor)
+            .map(|token| token.offset)
+            .unwrap_or(self.eof_offset);
+        syntax_error(message, offset)
+    }
+
+    fn parse_script(&mut self) -> Result<Script, SyntaxError> {
+        let mut script = Script::default();
+        while self.peek().is_some() {
+            if matches!(
+                self.peek(),
+                Some(TokenKind::Semicolon | TokenKind::Ampersand)
+            ) {
+                return Err(self.error_here("unexpected command separator"));
+            }
+            let start_offset = self.tokens[self.cursor].offset;
+            let command = self.parse_and_or()?;
+            let end_offset = self
+                .tokens
+                .get(self.cursor)
+                .map(|token| token.offset)
+                .unwrap_or(self.eof_offset);
+            let source = self
+                .source
+                .get(start_offset..end_offset)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let background = match self.peek() {
+                Some(TokenKind::Ampersand) => {
+                    self.take();
+                    true
+                }
+                Some(TokenKind::Semicolon) => {
+                    self.take();
+                    false
+                }
+                None => false,
+                _ => return Err(self.error_here("expected ';', '&', or end of input")),
+            };
+            script.items.push(ListItem {
+                command,
+                background,
+                source,
+            });
+        }
+        Ok(script)
+    }
+
+    fn parse_and_or(&mut self) -> Result<AndOr, SyntaxError> {
+        let first = self.parse_pipeline()?;
+        let mut rest = Vec::new();
+        loop {
+            let operator = match self.peek() {
+                Some(TokenKind::AndIf) => ConditionalOperator::And,
+                Some(TokenKind::OrIf) => ConditionalOperator::Or,
+                _ => break,
+            };
+            self.take();
+            rest.push((operator, self.parse_pipeline()?));
+        }
+        Ok(AndOr { first, rest })
+    }
+
+    fn parse_pipeline(&mut self) -> Result<Pipeline, SyntaxError> {
+        let mut commands = vec![self.parse_command()?];
+        while matches!(self.peek(), Some(TokenKind::Pipe)) {
+            self.take();
+            commands.push(self.parse_command()?);
+        }
+        Ok(Pipeline { commands })
+    }
+
+    fn parse_command(&mut self) -> Result<Command, SyntaxError> {
+        let mut words = Vec::new();
+        let mut redirects = Vec::new();
+        loop {
+            match self.peek() {
+                Some(TokenKind::Word(_)) => {
+                    if let Some(Token {
+                        kind: TokenKind::Word(word),
+                        ..
+                    }) = self.take()
+                    {
+                        words.push(word);
+                    }
+                }
+                Some(TokenKind::RedirectIn)
+                | Some(TokenKind::RedirectOut)
+                | Some(TokenKind::RedirectAppend)
+                | Some(TokenKind::RedirectErr) => {
+                    let token = self.take().expect("peeked token exists");
+                    let kind = match token.kind {
+                        TokenKind::RedirectIn => RedirectionKind::Stdin,
+                        TokenKind::RedirectOut => RedirectionKind::Stdout,
+                        TokenKind::RedirectAppend => RedirectionKind::StdoutAppend,
+                        TokenKind::RedirectErr => RedirectionKind::Stderr,
+                        _ => unreachable!(),
+                    };
+                    let Some(Token {
+                        kind: TokenKind::Word(target),
+                        ..
+                    }) = self.take()
+                    else {
+                        return Err(syntax_error(
+                            "expected a filename after redirection",
+                            token.offset,
+                        ));
+                    };
+                    redirects.push(Redirection { kind, target });
+                }
+                _ => break,
+            }
+        }
+        if words.is_empty() && redirects.is_empty() {
+            return Err(self.error_here("expected a command"));
+        }
+        Ok(Command { words, redirects })
+    }
+}
+
+pub fn parse(input: &str) -> Result<Script, SyntaxError> {
+    let tokens = lex(input)?;
+    if tokens.is_empty() {
+        return Ok(Script::default());
+    }
+    Parser {
+        source: input,
+        tokens,
+        cursor: 0,
+        eof_offset: input.len(),
+    }
+    .parse_script()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(value: &str) -> Word {
+        Word {
+            parts: vec![WordPart {
+                text: value.into(),
+                quote: QuoteMode::Unquoted,
+            }],
+        }
+    }
+
+    #[test]
+    fn lexer_preserves_quoted_spaces_and_empty_arguments() {
+        let tokens = lex("echo 'hello world' \"\" plain\\ value").unwrap();
+        let words: Vec<_> = tokens
+            .into_iter()
+            .map(|token| match token.kind {
+                TokenKind::Word(word) => word.literal(),
+                other => panic!("unexpected token: {other:?}"),
+            })
+            .collect();
+        assert_eq!(words, ["echo", "hello world", "", "plain value"]);
+    }
+
+    #[test]
+    fn lexer_retains_quote_provenance_for_future_expansion() {
+        let tokens = lex("echo $HOME '$HOME' \"$HOME\" \\$HOME").unwrap();
+        let words: Vec<_> = tokens
+            .into_iter()
+            .map(|token| match token.kind {
+                TokenKind::Word(word) => word,
+                other => panic!("unexpected token: {other:?}"),
+            })
+            .collect();
+
+        assert_eq!(words[1].parts[0].quote, QuoteMode::Unquoted);
+        assert_eq!(words[2].parts[0].quote, QuoteMode::Single);
+        assert_eq!(words[3].parts[0].quote, QuoteMode::Double);
+        assert_eq!(words[4].parts[0].quote, QuoteMode::Escaped);
+
+        let mixed = lex("echo \"prefix\\$HOME-suffix\"").unwrap();
+        let TokenKind::Word(mixed_word) = &mixed[1].kind else {
+            panic!("expected word token");
+        };
+        assert_eq!(mixed_word.literal(), "prefix$HOME-suffix");
+        assert_eq!(
+            mixed_word
+                .parts
+                .iter()
+                .map(|part| part.quote)
+                .collect::<Vec<_>>(),
+            [QuoteMode::Double, QuoteMode::Escaped, QuoteMode::Double]
+        );
+    }
+
+    #[test]
+    fn lexer_recognizes_shell_operators() {
+        let tokens = lex("a | b && c || d ; e & >out >>log <in 2>err").unwrap();
+        let kinds: Vec<_> = tokens.into_iter().map(|token| token.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                TokenKind::Word(word("a")),
+                TokenKind::Pipe,
+                TokenKind::Word(word("b")),
+                TokenKind::AndIf,
+                TokenKind::Word(word("c")),
+                TokenKind::OrIf,
+                TokenKind::Word(word("d")),
+                TokenKind::Semicolon,
+                TokenKind::Word(word("e")),
+                TokenKind::Ampersand,
+                TokenKind::RedirectOut,
+                TokenKind::Word(word("out")),
+                TokenKind::RedirectAppend,
+                TokenKind::Word(word("log")),
+                TokenKind::RedirectIn,
+                TokenKind::Word(word("in")),
+                TokenKind::RedirectErr,
+                TokenKind::Word(word("err")),
+            ]
+        );
+    }
+
+    #[test]
+    fn lexer_keeps_command_substitutions_as_single_word_fragments() {
+        let tokens = lex("echo $(printf 'hello world' | tr a-z A-Z)").unwrap();
+        let words = tokens
+            .into_iter()
+            .map(|token| match token.kind {
+                TokenKind::Word(word) => word.literal(),
+                other => panic!("unexpected token: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(words, ["echo", "$(printf 'hello world' | tr a-z A-Z)"]);
+        assert!(lex("echo $(printf unfinished").is_err());
+        let tick = char::from(96);
+        let input = format!("echo {tick}printf legacy substitution{tick}");
+        let tokens = lex(&input).unwrap();
+        let TokenKind::Word(word) = &tokens[1].kind else {
+            panic!("expected word token");
+        };
+        assert_eq!(word.literal(), input.split_once(' ').unwrap().1);
+    }
+
+    #[test]
+    fn lexer_reports_unterminated_quotes_and_escapes() {
+        assert!(
+            lex("echo 'oops")
+                .unwrap_err()
+                .message
+                .contains("single quote")
+        );
+        assert!(
+            lex("echo \"oops")
+                .unwrap_err()
+                .message
+                .contains("double quote")
+        );
+        assert!(
+            lex("echo trailing\\")
+                .unwrap_err()
+                .message
+                .contains("escape")
+        );
+    }
+
+    #[test]
+    fn parser_builds_pipeline_and_redirections() {
+        let script = parse("cat <input | grep hello >output").unwrap();
+        assert_eq!(script.items.len(), 1);
+        let pipeline = &script.items[0].command.first;
+        assert_eq!(pipeline.commands.len(), 2);
+        assert_eq!(pipeline.commands[0].words[0].literal(), "cat");
+        assert_eq!(
+            pipeline.commands[0].redirects[0].kind,
+            RedirectionKind::Stdin
+        );
+        assert_eq!(pipeline.commands[1].words[0].literal(), "grep");
+        assert_eq!(pipeline.commands[1].words[1].literal(), "hello");
+        assert_eq!(pipeline.commands[1].redirects[0].target.literal(), "output");
+    }
+
+    #[test]
+    fn parser_respects_conditional_precedence_and_background() {
+        let script = parse("build && test || notify &").unwrap();
+        let item = &script.items[0];
+        assert!(item.background);
+        assert_eq!(item.source, "build && test || notify");
+        assert_eq!(item.command.rest.len(), 2);
+        assert_eq!(item.command.rest[0].0, ConditionalOperator::And);
+        assert_eq!(item.command.rest[1].0, ConditionalOperator::Or);
+    }
+
+    #[test]
+    fn parser_accepts_multiple_commands_and_trailing_separator() {
+        let script = parse("pwd; echo done;").unwrap();
+        assert_eq!(script.items.len(), 2);
+    }
+
+    #[test]
+    fn parser_rejects_incomplete_syntax_at_eof_offset() {
+        for input in ["| echo", "echo |", "echo &&", "echo >"] {
+            let error = parse(input).unwrap_err();
+            assert!(error.offset <= input.len());
+        }
+        assert_eq!(parse("echo |").unwrap_err().offset, "echo |".len());
+    }
+
+    #[test]
+    fn parser_treats_newlines_as_command_separators_and_backslash_newline_as_continuation() {
+        let script = parse("echo one\necho two\n\necho three").unwrap();
+        assert_eq!(script.items.len(), 3);
+        let continued = parse("echo one\\\necho two").unwrap();
+        assert_eq!(continued.items.len(), 1);
+        assert_eq!(
+            continued.items[0].command.first.commands[0]
+                .words
+                .iter()
+                .map(Word::literal)
+                .collect::<Vec<_>>(),
+            ["echo", "oneecho", "two"]
+        );
+    }
+
+    #[test]
+    fn parser_handles_comments_and_empty_input() {
+        assert!(parse("").unwrap().items.is_empty());
+        assert_eq!(parse("echo ok # comment").unwrap().items.len(), 1);
+    }
+}

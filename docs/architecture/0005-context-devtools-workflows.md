@@ -1,0 +1,49 @@
+# Context-aware developer tools and workflows
+
+## Scope
+
+MILI exposes common development utilities as built-in plugins and CLI commands. The current implementation is local-first and uses installed Linux command-line tools instead of introducing a privileged daemon.
+
+## Context inspection
+
+`mx context` inspects the current working directory for common project markers (Cargo, Node, Python, Go, Java, PHP, Ruby, Docker, and Git). For Node projects it performs lightweight package-manifest substring checks for frameworks such as Next.js, React, Vue, Vite, Nuxt, and Angular. Git branch and changed-path count are reported when Git is available.
+
+This is deterministic project detection, not an LLM-based inference engine. It does not read source files or transmit project metadata.
+
+## HTTP workbench
+
+`mx http` opens a full-screen Ratatui workbench in the current terminal. The form has separate method, URL, headers, and body fields, with the response in a second pane. Requests are sent by invoking curl with an argument vector; the URL, headers, and body are not interpolated into a shell command.
+
+- Supported methods: GET, POST, PUT, PATCH, DELETE, HEAD.
+- Headers: one `Name: Value` entry per line.
+- Body: multi-line text.
+- Response: response headers/body plus HTTP status, elapsed time, and downloaded byte count.
+- Request timeout: 45 seconds.
+
+The workbench inherits the current terminal and returns to the caller on exit. It does not persist request bodies or responses. Authentication helpers, saved collections, environment profiles, TLS controls, and request scripting are future work.
+
+## Process and port management
+
+`mx process list|search|show` uses `ps` to inspect processes. `mx process kill PID` sends SIGTERM only after showing the target and receiving confirmation. It does not send SIGKILL.
+
+`mx ports list` uses `ss` to display listening TCP and UDP sockets. `mx ports release PORT` resolves only listening TCP owners or UDP socket owners with `lsof`, then sends SIGTERM after explicit confirmation. It excludes PID 1 and the current MILI process. Processes owned by another user may require administrative privileges; MILI does not silently escalate privileges.
+
+These are inspection and graceful-stop helpers, not a process supervisor. A process may ignore SIGTERM or restart under an external service manager.
+
+## Workflow recorder
+
+Workflows are plain-text `.mx` files stored in `~/.config/mili/workflows/` (or the XDG/MILI config directory). The recorder accepts one command per line until `:save`; `:cancel` discards the current recording. `mx workflow show` inspects a workflow and `mx workflow run` executes it sequentially, stopping at the first non-zero result.
+
+Workflow names are restricted to letters, digits, hyphens, and underscores. Workflows are local plaintext files. Do not record API tokens, passwords, or other secrets; reference environment variables or a dedicated secret manager instead.
+
+The first recorder version is explicit/manual: it does not silently capture every command typed in unrelated shells, and it does not support branching, parameters, approvals per step, or parallel execution.
+
+## Plugin catalog
+
+The catalog includes shell plugins (history, autocomplete, autosuggestions, syntax highlighting) and developer-tool plugins (context awareness, HTTP client, process manager, port manager, workflow recorder). Plugin installation state is stored in the user's MILI configuration directory.
+
+The current marketplace is a built-in feature catalog. It does not download or execute third-party code. A remote registry, package signing, version/dependency resolution, permission manifests, and sandboxing must be designed before external plugins are supported.
+
+## GitHub Pages
+
+The static landing page lives at `docs/index.html`. `.github/workflows/pages.yml` builds and deploys the `docs/` directory on pushes to `main`. To activate the deployment for the repository, select **Settings → Pages → Build and deployment → Source: GitHub Actions**. The workflow needs the repository's Pages feature enabled.

@@ -1,18 +1,18 @@
-# NEXUS
+# MILI
 
 **An agent-native, adaptive developer environment for Linux.**
 
-NEXUS is a local-first developer companion built around the shell you already use. It combines a Rust CLI, a persistent local Agent Runtime, an adaptive SQLite memory, and offline speech recognition.
+MILI is a local-first developer environment with an experimental Rust shell, a persistent local Agent Runtime, adaptive SQLite memory, and offline speech recognition.
 
 > Status: early-stage software. The CLI, local memory, runtime transport, and Persian TinyASR transcription are implemented. Agent process supervision, LLM reasoning, semantic embeddings, and autonomous task execution are not implemented yet.
 
-## Why NEXUS?
+## Why MILI?
 
-Most terminal tools are stateless: they help with the command in front of you, then forget what happened. NEXUS is designed to build a useful, inspectable history of your development workflow and use it to help with the next problem.
+Most terminal tools are stateless: they help with the command in front of you, then forget what happened. MILI is designed to build a useful, inspectable history of your development workflow and use it to help with the next problem.
 
 Principles:
 - **Local-first:** history, memories, and speech recognition stay on your machine.
-- **Adaptive, not reckless:** NEXUS observes patterns and proposes improvements; it does not silently execute suggestions.
+- **Adaptive, not reckless:** MILI observes patterns and proposes improvements; it does not silently execute suggestions.
 - **Composable:** a CLI, shell integration, and a local JSON-RPC runtime expose the same capabilities.
 - **Auditable:** persistent data is stored in SQLite and can be inspected or paused.
 - **Incremental:** core workflows do not require a cloud account or an always-running LLM.
@@ -21,7 +21,10 @@ Principles:
 
 | Area | What works today |
 | --- | --- |
-| Terminal | Rust CLI, Zsh prompt integration, command completion |
+| Terminal | Rust shell, nested horizontal/vertical PTY workspace, Command Palette, shell completion and history |
+| Developer tools | Project context detection, interactive HTTP client, process and listening-port inspection |
+| Workflows | Record, inspect, and replay command sequences with fail-fast execution |
+| Plugins | Built-in plugin catalog for shell, context, HTTP, process, port, and workflow features |
 | Runtime | Per-user daemon over a permission-restricted Unix domain socket |
 | Memory | Local SQLite event history, manual memories, retrieval, feedback |
 | Adaptive intelligence | Repeated-command suggestions and failed-command lookup |
@@ -55,58 +58,71 @@ cd nexus-shell
 cargo fmt --check
 cargo test --locked
 cargo build --release --locked
-install -Dm755 target/release/nx "$HOME/.local/bin/nx"
+install -Dm755 target/release/mx "$HOME/.local/bin/mx"
 ~~~
 
 Ensure $HOME/.local/bin is on your PATH.
 
-### Try NEXUS
+### Try MILI
 
 ~~~bash
-nx doctor
-nx system inspect
-nx project analyze
-nx memory status
-nx daemon start
-nx agent status
+mx doctor
+mx system inspect
+mx project analyze
+mx memory status
+mx daemon start
+mx agent status
+mx shell
+mx ui
+mx plugin marketplace
+mx plugin install history autocomplete autosuggestions syntax-highlighting context-awareness http-client process-manager port-manager workflow-recorder
+mx context
+mx http
+mx process list
+mx process search node
+mx process show 1234
+mx ports list
+mx workflow list
 ~~~
 
-To enable the Zsh integration, add this line to ~/.zshrc:
+Launching mx in an interactive terminal starts the PTY-backed split-pane workspace. Use mx shell for the line-oriented shell, mx -c for one-shot commands, and mx run for script files. The workspace includes a searchable Command Palette and nested split groups, so horizontal and vertical splits can coexist. Built-in developer tools include project context, an interactive HTTP request builder, process and port management, and a workflow recorder. See the [MILI Shell guide](docs/mili-shell-preview.md) for shortcuts, plugin management, commands, and compatibility limits. The [MILI landing page](docs/index.html) is prepared for GitHub Pages. To publish it, open repository Settings → Pages → Build and deployment, select **GitHub Actions** as the source, and push to `main`; the included workflow deploys `docs/` automatically.
+
+To enable the optional Zsh integration, add this line to ~/.zshrc:
 
 ~~~zsh
-source "$HOME/Projects/nexus-shell/shell/zsh/nexus.zsh"
+source "$HOME/Projects/nexus-shell/shell/zsh/mili.zsh"
 ~~~
 
 Adjust the path if you cloned the repository elsewhere. Start a new interactive Zsh session afterwards.
 
 ## Offline speech-to-text
 
-NEXUS integrates [TinyASR](https://github.com/dkaraush/tinyasr), a compact multilingual recognizer. The first model pack currently supported by the NEXUS command interface is Persian (fa).
+MILI integrates [TinyASR](https://github.com/dkaraush/tinyasr), a compact multilingual recognizer. The first model pack currently supported by the MILI command interface is Persian (fa).
 
 Install the model once:
 
 ~~~bash
-nx speech install --pack fa
-nx speech status
+mx speech install --pack fa
+mx speech status
 ~~~
 
 Record from the default microphone for eight seconds:
 
 ~~~bash
-nx listen
-nx listen --duration 15 --language fa
+mx listen
+mx listen --duration 15 --language fa
 ~~~
 
 Transcribe an existing audio file:
 
 ~~~bash
-nx transcribe ./meeting.wav --language fa
-nx transcribe ./voice-note.mp3 --language fa --json
+mx transcribe ./meeting.wav --language fa
+mx transcribe ./voice-note.mp3 --language fa --json
 ~~~
 
-The recognizer expects 16 kHz mono audio. NEXUS uses FFmpeg to decode and resample audio files, and ALSA to capture microphone audio. Recognition runs locally. The model is downloaded on first installation; transcription does not call a remote service.
+The recognizer expects 16 kHz mono audio. MILI uses FFmpeg to decode and resample audio files, and ALSA to capture microphone audio. Recognition runs locally. The model is downloaded on first installation; transcription does not call a remote service.
 
-Audio is processed in memory and is not added to the command-memory database. Transcripts are printed to the terminal; NEXUS does not save them unless you explicitly redirect the output yourself.
+Audio is processed in memory and is not added to the command-memory database. Transcripts are printed to the terminal; MILI does not save them unless you explicitly redirect the output yourself.
 
 See [Speech-to-text guide](docs/speech-to-text.md) for model provenance, commands, audio flow, and troubleshooting.
 
@@ -121,15 +137,15 @@ The shell integration records a limited command event:
 It does not capture terminal output, environment variables, file contents, microphone audio, or general shell history files.
 
 ~~~bash
-nx memory status
-nx memory pause
-nx memory resume
-nx memory add --kind note --title "Build fix" --content "The fix that worked..."
-nx recall "cargo build"
-nx why last
-nx insights
-nx feedback last --correct --note "This suggestion helped"
-nx feedback last --wrong --note "This suggestion was not relevant"
+mx memory status
+mx memory pause
+mx memory resume
+mx memory add --kind note --title "Build fix" --content "The fix that worked..."
+mx recall "cargo build"
+mx why last
+mx insights
+mx feedback last --correct --note "This suggestion helped"
+mx feedback last --wrong --note "This suggestion was not relevant"
 ~~~
 
 Memory lives at ~/.local/share/nexus/memory.db. The database directory is private to the current user (0700); the database file is 0600.
@@ -137,10 +153,10 @@ Memory lives at ~/.local/share/nexus/memory.db. The database directory is privat
 ## Agent Runtime
 
 ~~~bash
-nx daemon start
-nx daemon status
-nx agent list
-nx daemon stop
+mx daemon start
+mx daemon status
+mx agent list
+mx daemon stop
 ~~~
 
 The runtime uses JSON-RPC 2.0 over a local Unix socket. Implemented methods include system.ping, agent.list, memory.stats, memory.recall, memory.insights, memory.add, and system.shutdown.
@@ -155,7 +171,7 @@ The runtime currently provides the transport and shared-memory boundary. It does
                  └──────────────┬───────────────┘
                                 │
                  ┌──────────────▼───────────────┐
-                 │          nx CLI              │
+                 │          mx CLI              │
                  │ memory · speech · diagnostics│
                  └───────┬──────────────┬───────┘
                          │              │
@@ -172,6 +188,10 @@ The runtime currently provides the transport and shared-memory boundary. It does
 ~~~
 
 More detail:
+- [MILI Shell preview](docs/mili-shell-preview.md)
+- [Shell language engine architecture](docs/architecture/0003-shell-language-engine.md)
+- [PTY-backed terminal workspace](docs/architecture/0004-terminal-workspace.md)
+- [Context-aware tools and workflows](docs/architecture/0005-context-devtools-workflows.md)
 - [System architecture](docs/architecture/system-overview.md)
 - [Local adaptive memory decision](docs/architecture/0002-local-adaptive-memory.md)
 - [Agent protocol](docs/protocols/agent-contract.md)
@@ -183,7 +203,7 @@ More detail:
 cargo fmt --check
 cargo test --locked
 cargo build --release --locked
-zsh -n shell/zsh/nexus.zsh
+zsh -n shell/zsh/mili.zsh
 ~~~
 
 CI runs formatting, tests, and a release build on pushes and pull requests.
@@ -201,14 +221,21 @@ CI runs formatting, tests, and a release build on pushes and pull requests.
 - [ ] Versioned troubleshooting recipes
 - [ ] Local LLM reasoning provider
 - [ ] Agent lifecycle management and MCP adapter
+- [x] Nested split-pane terminal workspace
+- [x] Context-aware project inspection and developer utilities
+- [x] Interactive HTTP request builder
+- [x] Process and listening-port inspection
+- [x] Local workflow recording and replay
+- [x] Built-in plugin marketplace/catalog
+- [ ] Third-party plugin registry, signatures, and sandboxed execution
 
 ## Third-party components and licenses
 
-NEXUS-authored code is licensed under the MIT License.
+MILI-authored code is licensed under the MIT License.
 
 - [TinyASR](https://github.com/dkaraush/tinyasr): Apache License 2.0; source is vendored under vendor/tinyasr at the revision documented in that directory.
 - TinyASR Persian model and Silero VAD model: distributed by [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR); see [third-party notices](THIRD_PARTY_NOTICES.md).
-- FFmpeg, ALSA utilities, Rust crates, and other system tools are external dependencies and are not bundled by NEXUS.
+- FFmpeg, ALSA utilities, Rust crates, and other system tools are external dependencies and are not bundled by MILI.
 
 ## Contributing
 
@@ -216,4 +243,4 @@ Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) be
 
 ## License
 
-MIT for NEXUS-authored code. Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT for MILI-authored code. Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

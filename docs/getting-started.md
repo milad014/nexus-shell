@@ -9,7 +9,7 @@ git clone https://github.com/milad014/nexus-shell.git
 cd nexus-shell
 cargo test --locked
 cargo build --release --locked
-install -Dm755 target/release/nx "$HOME/.local/bin/nx"
+install -Dm755 target/release/mx "$HOME/.local/bin/mx"
 ~~~
 
 Add $HOME/.local/bin to PATH if it is not already present.
@@ -17,35 +17,39 @@ Add $HOME/.local/bin to PATH if it is not already present.
 ## First-run checks
 
 ~~~bash
-nx doctor
-nx memory status
-nx speech status
-nx daemon start
-nx daemon status
+mx doctor
+mx
+mx plugin install history autocomplete autosuggestions syntax-highlighting
+mx memory status
+mx speech status
+mx daemon start
+mx daemon status
 ~~~
+
+Launching mx in a terminal opens the split-pane workspace. Use Ctrl+P for the Command Palette, Ctrl+B to split a pane, and Ctrl+Tab to switch panes. Run mx shell for the line-oriented shell.
 
 ## Enable Zsh integration
 
 Add this to ~/.zshrc:
 
 ~~~zsh
-source "$HOME/Projects/nexus-shell/shell/zsh/nexus.zsh"
+source "$HOME/Projects/nexus-shell/shell/zsh/mili.zsh"
 ~~~
 
-Change the path to the directory where you cloned NEXUS.
+Change the path to the directory where you cloned MILI.
 
 ## Try local memory
 
 ~~~bash
-nx memory add --kind note --title "First note" --content "NEXUS local memory is working."
-nx recall "First note"
+mx memory add --kind note --title "First note" --content "MILI local memory is working."
+mx recall "First note"
 ~~~
 
 ## Try speech recognition
 
 ~~~bash
-nx speech install --pack fa
-nx listen --duration 8
+mx speech install --pack fa
+mx listen --duration 8
 ~~~
 
 The first model download requires internet access. Subsequent transcription runs locally.
@@ -53,5 +57,5 @@ The first model download requires internet access. Subsequent transcription runs
 ## Stop the runtime
 
 ~~~bash
-nx daemon stop
+mx daemon stop
 ~~~

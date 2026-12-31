@@ -1,0 +1,1193 @@
+use crate::plugins;
+use nix::sys::signal::{self, Signal};
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+use nix::unistd::{Pid, getpgrp, setpgid, tcgetpgrp, tcsetpgrp};
+use rustyline::completion::{Completer, Pair};
+use rustyline::error::ReadlineError;
+use rustyline::highlight::Highlighter;
+use rustyline::hint::{Hinter, HistoryHinter};
+use rustyline::history::DefaultHistory;
+use rustyline::validate::Validator;
+use rustyline::{Context, Editor, Helper};
+use std::borrow::Cow;
+use std::env;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{ChildStdout, Command, ExitCode, Stdio};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU32, Ordering},
+};
+
+pub(crate) mod language;
+
+pub fn inspect_ast(input: &str) -> Result<String, String> {
+    language::parse(input)
+        .map(|ast| format!("{ast:#?}"))
+        .map_err(|error| error.to_string())
+}
+
+struct MiliHelper {
+    hinter: HistoryHinter,
+}
+
+impl MiliHelper {
+    fn new() -> Self {
+        Self {
+            hinter: HistoryHinter::new(),
+        }
+    }
+}
+
+impl Completer for MiliHelper {
+    type Candidate = Pair;
+
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _ctx: &Context<'_>,
+    ) -> rustyline::Result<(usize, Vec<Pair>)> {
+        if !plugins::is_installed("autocomplete") {
+            return Ok((pos, Vec::new()));
+        }
+        let before_cursor = &line[..pos];
+        let start = before_cursor
+            .rfind(char::is_whitespace)
+            .map(|index| index + before_cursor[index..].chars().next().unwrap().len_utf8())
+            .unwrap_or(0);
+        let fragment = &before_cursor[start..];
+        let command_position = start == 0;
+        let mut candidates = Vec::new();
+        if command_position && !fragment.contains('/') {
+            if let Some(path) = env::var_os("PATH") {
+                for directory in env::split_paths(&path) {
+                    if let Ok(entries) = std::fs::read_dir(directory) {
+                        for entry in entries.filter_map(Result::ok) {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            #[cfg(unix)]
+                            let executable = {
+                                use std::os::unix::fs::PermissionsExt;
+                                std::fs::metadata(entry.path()).is_ok_and(|metadata| {
+                                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                                })
+                            };
+                            #[cfg(not(unix))]
+                            let executable = entry.path().is_file();
+                            if executable && name.starts_with(fragment) {
+                                candidates.push(Pair {
+                                    display: name.clone(),
+                                    replacement: name,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let path = PathBuf::from(fragment);
+            let directory = if fragment.contains('/') {
+                path.parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .to_path_buf()
+            } else {
+                PathBuf::from(".")
+            };
+            let stem = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            if let Ok(entries) = std::fs::read_dir(directory) {
+                for entry in entries.filter_map(Result::ok) {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with(&stem) {
+                        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                        let path_prefix = fragment
+                            .rsplit_once('/')
+                            .map(|(directory, _)| format!("{directory}/"))
+                            .unwrap_or_default();
+                        let replacement = if is_dir {
+                            format!("{path_prefix}{name}/")
+                        } else {
+                            format!("{path_prefix}{name}")
+                        };
+                        candidates.push(Pair {
+                            display: replacement.clone(),
+                            replacement,
+                        });
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.display.cmp(&b.display));
+        candidates.dedup_by(|a, b| a.replacement == b.replacement);
+        Ok((start, candidates))
+    }
+}
+
+impl Hinter for MiliHelper {
+    type Hint = String;
+
+    fn hint(&self, line: &str, pos: usize, ctx: &Context<'_>) -> Option<Self::Hint> {
+        plugins::is_installed("autosuggestions")
+            .then(|| self.hinter.hint(line, pos, ctx))
+            .flatten()
+    }
+}
+
+impl Highlighter for MiliHelper {
+    fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
+        if !plugins::is_installed("syntax-highlighting") || line.is_empty() {
+            return Cow::Borrowed(line);
+        }
+        let color = if language::parse(line).is_ok() {
+            "36"
+        } else {
+            "31"
+        };
+        Cow::Owned(format!("\x1b[{color}m{line}\x1b[0m"))
+    }
+
+    fn highlight_char(
+        &self,
+        _line: &str,
+        _pos: usize,
+        _kind: rustyline::highlight::CmdKind,
+    ) -> bool {
+        plugins::is_installed("syntax-highlighting")
+    }
+}
+
+impl Validator for MiliHelper {}
+impl Helper for MiliHelper {}
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn prompt() -> String {
+    let user = env::var("USER").unwrap_or_else(|_| "user".into());
+    let host = Command::new("hostname")
+        .arg("-s")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_else(|| "localhost".into());
+    let cwd = env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("?"))
+        .display()
+        .to_string();
+    format!("\x1b[36m{user}@{host}\x1b[0m:\x1b[34m{cwd}\x1b[0m ❯ ")
+}
+
+fn builtin(args: &[String]) -> Option<i32> {
+    let command = args.first()?.as_str();
+    match command {
+        "exit" | "quit" => Some(0),
+        "help" => {
+            println!("MILI Shell {VERSION} — experimental preview");
+            println!(
+                "Builtins: cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, help, exit"
+            );
+            println!("Operators: |, &&, ||, ;, &, <, >, >>, 2>");
+            println!("Expansion: $NAME, ${{NAME}}, $?, $$, and leading ~.");
+            Some(0)
+        }
+        "pwd" => {
+            match env::current_dir() {
+                Ok(path) => println!("{}", path.display()),
+                Err(error) => eprintln!("mx: pwd: {error}"),
+            }
+            Some(0)
+        }
+        "cd" => {
+            let target = args.get(1).map(String::as_str).unwrap_or("~");
+            let old = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+            let path = if target == "-" {
+                env::var_os("OLDPWD")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| old.clone())
+            } else if target == "~" {
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"))
+            } else if let Some(rest) = target.strip_prefix("~/") {
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"))
+                    .join(rest)
+            } else {
+                PathBuf::from(target)
+            };
+            match env::set_current_dir(&path) {
+                Ok(()) => {
+                    let current = env::current_dir().unwrap_or(path);
+                    // SAFETY: MILI mutates its own shell environment from its
+                    // single-threaded command executor.
+                    unsafe {
+                        env::set_var("OLDPWD", old);
+                        env::set_var("PWD", &current);
+                    }
+                    if target == "-" {
+                        println!("{}", current.display());
+                    }
+                    Some(0)
+                }
+                Err(error) => {
+                    eprintln!("mx: cd: {}: {error}", path.display());
+                    Some(1)
+                }
+            }
+        }
+        "export" => {
+            if args.len() == 1 {
+                for (key, value) in env::vars() {
+                    println!("{key}={value}");
+                }
+                return Some(0);
+            }
+            for assignment in &args[1..] {
+                if let Some((key, value)) = assignment.split_once('=') {
+                    if key.is_empty()
+                        || !key.chars().enumerate().all(|(i, c)| {
+                            c == '_' || c.is_ascii_alphanumeric() && (i > 0 || !c.is_ascii_digit())
+                        })
+                    {
+                        eprintln!("mx: export: invalid variable name: {key}");
+                        return Some(2);
+                    }
+                    // SAFETY: the shell is single-threaded and updates its own process environment.
+                    unsafe {
+                        env::set_var(key, value);
+                    }
+                } else if env::var_os(assignment).is_none() {
+                    eprintln!("mx: export: {assignment}: not set");
+                    return Some(1);
+                }
+            }
+            Some(0)
+        }
+        "unset" => {
+            if args.len() == 1 {
+                eprintln!("Usage: unset NAME [NAME ...]");
+                return Some(2);
+            }
+            // SAFETY: the shell is single-threaded and updates its own process environment.
+            for key in &args[1..] {
+                unsafe {
+                    env::remove_var(key);
+                }
+            }
+            Some(0)
+        }
+        "source" | "." => {
+            let Some(path) = args.get(1) else {
+                eprintln!("Usage: source FILE");
+                return Some(2);
+            };
+            match std::fs::read_to_string(path) {
+                Ok(contents) => match language::parse(&contents) {
+                    Ok(script) => Some(execute_script(&script)),
+                    Err(error) => {
+                        eprintln!("mx: source: {path}: {error}");
+                        Some(2)
+                    }
+                },
+                Err(error) => {
+                    eprintln!("mx: source: {path}: {error}");
+                    Some(1)
+                }
+            }
+        }
+        "history" => {
+            let path = history_path();
+            match std::fs::read_to_string(path) {
+                Ok(content) => print!("{content}"),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("mx: history: {error}"),
+            }
+            Some(0)
+        }
+        "clear" => {
+            print!("\x1b[2J\x1b[H");
+            let _ = io::stdout().flush();
+            Some(0)
+        }
+        "jobs" => {
+            let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
+            for job in running.iter_mut() {
+                refresh_job(job);
+                let state = if job.stopped {
+                    "stopped"
+                } else if job.pids.is_empty() {
+                    "done"
+                } else {
+                    "running"
+                };
+                println!("[{}] {state}", job.id);
+            }
+            running.retain(|job| !job.pids.is_empty());
+            Some(0)
+        }
+        "wait" => Some(wait_all_jobs()),
+        "fg" => Some(foreground_job(parse_job_id(args.get(1)))),
+        "bg" => Some(background_job(parse_job_id(args.get(1)))),
+        _ => None,
+    }
+}
+
+static LAST_STATUS: OnceLock<Mutex<i32>> = OnceLock::new();
+static JOBS: OnceLock<Mutex<Vec<Job>>> = OnceLock::new();
+static NEXT_JOB_ID: AtomicU32 = AtomicU32::new(1);
+
+struct Job {
+    id: u32,
+    pgid: Pid,
+    pids: Vec<Pid>,
+    stopped: bool,
+}
+
+fn last_status() -> i32 {
+    *LAST_STATUS
+        .get_or_init(|| Mutex::new(0))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_last_status(status: i32) {
+    *LAST_STATUS
+        .get_or_init(|| Mutex::new(0))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = status;
+}
+
+fn next_job_id() -> u32 {
+    NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn jobs() -> &'static Mutex<Vec<Job>> {
+    JOBS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn parse_job_id(value: Option<&String>) -> Option<u32> {
+    value.and_then(|value| value.trim_start_matches('%').parse::<u32>().ok())
+}
+
+fn with_tty_foreground<T>(pgid: Pid, action: impl FnOnce() -> T) -> T {
+    let stdin = io::stdin();
+    let original = tcgetpgrp(&stdin).ok();
+    let ignore = signal::SigAction::new(
+        signal::SigHandler::SigIgn,
+        signal::SaFlags::empty(),
+        signal::SigSet::empty(),
+    );
+    let old_action = unsafe { signal::sigaction(Signal::SIGTTOU, &ignore).ok() };
+    if original.is_some() {
+        let _ = tcsetpgrp(&stdin, pgid);
+    }
+    let result = action();
+    if let Some(original) = original {
+        let _ = tcsetpgrp(&stdin, original);
+    }
+    if let Some(old_action) = old_action {
+        let _ = unsafe { signal::sigaction(Signal::SIGTTOU, &old_action) };
+    }
+    result
+}
+
+fn wait_foreground(pgid: Pid, pids: &mut Vec<Pid>) -> (i32, bool) {
+    let last_pid = pids.last().copied();
+    let mut status = 0;
+    loop {
+        if pids.is_empty() {
+            return (status, false);
+        }
+        match waitpid(Pid::from_raw(-pgid.as_raw()), Some(WaitPidFlag::WUNTRACED)) {
+            Ok(WaitStatus::Exited(pid, code)) => {
+                if Some(pid) == last_pid {
+                    status = code;
+                }
+                pids.retain(|item| *item != pid);
+            }
+            Ok(WaitStatus::Signaled(pid, signal, _)) => {
+                if Some(pid) == last_pid {
+                    status = 128 + signal as i32;
+                }
+                pids.retain(|item| *item != pid);
+            }
+            Ok(WaitStatus::Stopped(_, _)) => return (128 + Signal::SIGTSTP as i32, true),
+            Ok(WaitStatus::Continued(_)) => {}
+            Ok(_) => {}
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(nix::errno::Errno::ECHILD) => return (status, false),
+            Err(error) => {
+                eprintln!("mx: wait: {error}");
+                return (1, false);
+            }
+        }
+    }
+}
+
+fn refresh_job(job: &mut Job) {
+    let mut completed = Vec::new();
+    for pid in &job.pids {
+        match waitpid(
+            *pid,
+            Some(WaitPidFlag::WNOHANG | WaitPidFlag::WUNTRACED | WaitPidFlag::WCONTINUED),
+        ) {
+            Ok(WaitStatus::Exited(_, _)) | Ok(WaitStatus::Signaled(_, _, _)) => {
+                completed.push(*pid)
+            }
+            Ok(WaitStatus::Stopped(_, _)) => job.stopped = true,
+            Ok(WaitStatus::Continued(_)) => job.stopped = false,
+            Ok(_) => {}
+            Err(nix::errno::Errno::EINTR) => {}
+            Err(nix::errno::Errno::ECHILD) => completed.push(*pid),
+            Err(error) => eprintln!("mx: jobs: {error}"),
+        }
+    }
+    job.pids.retain(|pid| !completed.contains(pid));
+}
+
+fn wait_all_jobs() -> i32 {
+    let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    let mut status = 0;
+    for mut job in running.drain(..) {
+        let _ = signal::killpg(job.pgid, Signal::SIGCONT);
+        let (exit, stopped) = wait_foreground(job.pgid, &mut job.pids);
+        status = exit;
+        if stopped {
+            println!("[{}] stopped", job.id);
+        } else {
+            println!("[{}] finished ({status})", job.id);
+        }
+    }
+    status
+}
+
+fn foreground_job(job_id: Option<u32>) -> i32 {
+    let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(index) = running
+        .iter()
+        .position(|job| job_id.is_none_or(|id| id == job.id))
+    else {
+        eprintln!("mx: fg: no such job");
+        return 1;
+    };
+    let mut job = running.remove(index);
+    let _ = signal::killpg(job.pgid, Signal::SIGCONT);
+    job.stopped = false;
+    let (status, stopped) =
+        with_tty_foreground(job.pgid, || wait_foreground(job.pgid, &mut job.pids));
+    if stopped {
+        job.stopped = true;
+        running.push(job);
+    }
+    status
+}
+
+fn background_job(job_id: Option<u32>) -> i32 {
+    let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(job) = running
+        .iter_mut()
+        .find(|job| job_id.is_none_or(|id| id == job.id))
+    else {
+        eprintln!("mx: bg: no such job");
+        return 1;
+    };
+    match signal::killpg(job.pgid, Signal::SIGCONT) {
+        Ok(()) => {
+            job.stopped = false;
+            println!("[{}] continued", job.id);
+            0
+        }
+        Err(error) => {
+            eprintln!("mx: bg: {error}");
+            1
+        }
+    }
+}
+
+fn command_substitution(command_line: &str) -> String {
+    let Ok(executable) = env::current_exe() else {
+        return String::new();
+    };
+    Command::new(executable)
+        .arg("-c")
+        .arg(command_line)
+        .env("MILI_SUBSHELL", "1")
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .trim_end_matches('\n')
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
+fn matching_command_substitution(chars: &[char], start: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut index = start + 2;
+    while index < chars.len() {
+        let current = chars[index];
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        if current == '\\' && quote != Some('\'') {
+            escaped = true;
+            index += 1;
+            continue;
+        }
+        if let Some(active_quote) = quote {
+            if current == active_quote {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match current {
+            '\'' | '"' => quote = Some(current),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn expand_text(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut result = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '$' {
+            if chars[index] == '`'
+                && let Some(end) = chars[index + 1..].iter().position(|ch| *ch == '`')
+            {
+                let command_line: String = chars[index + 1..index + 1 + end].iter().collect();
+                result.push_str(&command_substitution(&command_line));
+                index += end + 2;
+                continue;
+            }
+            result.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        if chars.get(index + 1) == Some(&'(')
+            && let Some(end) = matching_command_substitution(&chars, index)
+        {
+            let command_line: String = chars[index + 2..end].iter().collect();
+            result.push_str(&command_substitution(&command_line));
+            index = end + 1;
+            continue;
+        }
+        if chars.get(index + 1) == Some(&'{')
+            && let Some(end) = chars[index + 2..].iter().position(|ch| *ch == '}')
+        {
+            let name: String = chars[index + 2..index + 2 + end].iter().collect();
+            result.push_str(&env::var(&name).unwrap_or_default());
+            index += end + 3;
+            continue;
+        }
+        if chars.get(index + 1) == Some(&'?') {
+            result.push_str(&last_status().to_string());
+            index += 2;
+            continue;
+        }
+        if chars.get(index + 1) == Some(&'$') {
+            result.push_str(&std::process::id().to_string());
+            index += 2;
+            continue;
+        }
+        if chars
+            .get(index + 1)
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == '_')
+        {
+            let mut end = index + 1;
+            while chars
+                .get(end)
+                .is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            {
+                end += 1;
+            }
+            let name: String = chars[index + 1..end].iter().collect();
+            result.push_str(&env::var(&name).unwrap_or_default());
+            index = end;
+            continue;
+        }
+        result.push('$');
+        index += 1;
+    }
+    result
+}
+
+fn expand_word_fields(word: &language::Word) -> Vec<String> {
+    let mut fields = vec![String::new()];
+    let mut preserve_empty = false;
+
+    for (part_index, part) in word.parts.iter().enumerate() {
+        let mut value = if matches!(
+            part.quote,
+            language::QuoteMode::Single | language::QuoteMode::Escaped
+        ) {
+            part.text.clone()
+        } else {
+            expand_text(&part.text)
+        };
+
+        if part_index == 0 && part.quote == language::QuoteMode::Unquoted {
+            if let Some(rest) = value.strip_prefix("~/") {
+                value = env::var("HOME")
+                    .map(|home| format!("{home}/{rest}"))
+                    .unwrap_or(value);
+            } else if value == "~" {
+                value = env::var("HOME").unwrap_or(value);
+            }
+        }
+
+        if part.quote == language::QuoteMode::Unquoted {
+            let chunks = value.split_whitespace().collect::<Vec<_>>();
+            if chunks.is_empty() {
+                continue;
+            }
+            if let Some(first) = chunks.first() {
+                fields
+                    .last_mut()
+                    .expect("one field always exists")
+                    .push_str(first);
+            }
+            for chunk in chunks.iter().skip(1) {
+                fields.push((*chunk).to_owned());
+            }
+        } else {
+            if matches!(
+                part.quote,
+                language::QuoteMode::Single | language::QuoteMode::Double
+            ) {
+                preserve_empty = true;
+            }
+            fields
+                .last_mut()
+                .expect("one field always exists")
+                .push_str(&value);
+        }
+    }
+
+    if fields.len() == 1 && fields[0].is_empty() && !preserve_empty {
+        Vec::new()
+    } else {
+        fields
+    }
+}
+
+fn expand_word(word: &language::Word) -> String {
+    expand_word_fields(word).join(" ")
+}
+
+fn expand_command_words(words: &[language::Word]) -> Vec<String> {
+    let mut expanded = Vec::new();
+    for word in words {
+        for field in expand_word_fields(word) {
+            let has_unquoted_pattern = word.parts.iter().any(|part| {
+                part.quote == language::QuoteMode::Unquoted
+                    && (part.text.contains('*')
+                        || part.text.contains('?')
+                        || part.text.contains('['))
+            });
+            if has_unquoted_pattern
+                && (field.contains('*') || field.contains('?') || field.contains('['))
+            {
+                let matches = glob::glob(&field)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                if matches.is_empty() {
+                    expanded.push(field);
+                } else {
+                    expanded.extend(matches);
+                }
+            } else {
+                expanded.push(field);
+            }
+        }
+    }
+    expanded
+}
+
+fn open_output(path: &str, append: bool) -> io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(path)
+}
+
+fn split_assignment(value: &str) -> Option<(&str, &str)> {
+    let (name, content) = value.split_once('=')?;
+    if name.is_empty()
+        || !name.chars().enumerate().all(|(index, ch)| {
+            ch == '_' || ch.is_ascii_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    Some((name, content))
+}
+
+fn execute_pipeline(pipeline: &language::Pipeline, background: bool) -> i32 {
+    if pipeline.commands.len() == 1 {
+        let words = expand_command_words(&pipeline.commands[0].words);
+        let assignments = words
+            .iter()
+            .take_while(|word| split_assignment(word).is_some())
+            .filter_map(|word| {
+                split_assignment(word).map(|(key, value)| (key.to_owned(), value.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        let command_words = &words[assignments.len()..];
+        if command_words.is_empty() {
+            for (key, value) in assignments {
+                // SAFETY: the command executor is single-threaded.
+                unsafe {
+                    env::set_var(key, value);
+                }
+            }
+            return 0;
+        }
+        if pipeline.commands[0].redirects.is_empty()
+            && let Some(status) = builtin(command_words)
+        {
+            for (key, value) in assignments {
+                // Assignments preceding a shell builtin persist in this shell.
+                unsafe {
+                    env::set_var(key, value);
+                }
+            }
+            return status;
+        }
+    }
+
+    let mut child_pids: Vec<Pid> = Vec::new();
+    let mut previous_stdout: Option<ChildStdout> = None;
+    let embedded_background = env::var_os("MILI_BACKGROUND_SUBSHELL").is_some();
+    let mut process_group = if embedded_background {
+        getpgrp()
+    } else {
+        Pid::from_raw(0)
+    };
+    let command_count = pipeline.commands.len();
+
+    for (index, parsed) in pipeline.commands.iter().enumerate() {
+        let words = expand_command_words(&parsed.words);
+        if words.is_empty() {
+            eprintln!("mx: empty command in pipeline");
+            if process_group.as_raw() != 0 {
+                let _ = wait_foreground(process_group, &mut child_pids);
+            }
+            return 2;
+        }
+
+        let assignment_count = words
+            .iter()
+            .take_while(|word| split_assignment(word).is_some())
+            .count();
+        let mut command_words = words[assignment_count..].iter();
+        let Some(program) = command_words.next() else {
+            continue;
+        };
+        let mut command = Command::new(program);
+        command.args(command_words);
+        for assignment in words.iter().take(assignment_count) {
+            if let Some((key, value)) = split_assignment(assignment) {
+                command.env(key, value);
+            }
+        }
+        if let Some(stdout) = previous_stdout.take() {
+            command.stdin(Stdio::from(stdout));
+        } else if index > 0 {
+            command.stdin(Stdio::null());
+        }
+        if index + 1 < command_count {
+            command.stdout(Stdio::piped());
+        }
+
+        for redirect in &parsed.redirects {
+            let target = expand_word(&redirect.target);
+            let opened = match redirect.kind {
+                language::RedirectionKind::Stdin => File::open(&target).map(Stdio::from),
+                language::RedirectionKind::Stdout => open_output(&target, false).map(Stdio::from),
+                language::RedirectionKind::StdoutAppend => {
+                    open_output(&target, true).map(Stdio::from)
+                }
+                language::RedirectionKind::Stderr => open_output(&target, false).map(Stdio::from),
+            };
+            match opened {
+                Ok(stream) => match redirect.kind {
+                    language::RedirectionKind::Stdin => {
+                        command.stdin(stream);
+                    }
+                    language::RedirectionKind::Stdout | language::RedirectionKind::StdoutAppend => {
+                        command.stdout(stream);
+                    }
+                    language::RedirectionKind::Stderr => {
+                        command.stderr(stream);
+                    }
+                },
+                Err(error) => {
+                    eprintln!("mx: {target}: {error}");
+                    if process_group.as_raw() != 0 {
+                        let _ = wait_foreground(process_group, &mut child_pids);
+                    }
+                    return 1;
+                }
+            }
+        }
+
+        if !embedded_background {
+            let target_group = process_group.as_raw();
+            // Each pipeline is isolated in its own process group. This allows Ctrl+C
+            // and terminal foreground ownership to target the child pipeline only.
+            unsafe {
+                command.pre_exec(move || {
+                    let target = if target_group == 0 {
+                        Pid::from_raw(0)
+                    } else {
+                        Pid::from_raw(target_group)
+                    };
+                    setpgid(Pid::from_raw(0), target).map_err(io::Error::from)?;
+                    Ok(())
+                });
+            }
+        }
+
+        match command.spawn() {
+            Ok(mut child) => {
+                if process_group.as_raw() == 0 {
+                    process_group = Pid::from_raw(child.id() as i32);
+                } else {
+                    let _ = setpgid(Pid::from_raw(child.id() as i32), process_group);
+                }
+                previous_stdout = child.stdout.take();
+                child_pids.push(Pid::from_raw(child.id() as i32));
+                drop(child);
+            }
+            Err(error) => {
+                eprintln!("mx: {}: {error}", words[0]);
+                if process_group.as_raw() != 0 {
+                    let _ = wait_foreground(process_group, &mut child_pids);
+                }
+                return 127;
+            }
+        }
+    }
+
+    if background {
+        let id = next_job_id();
+        println!(
+            "[{id}] started (pid {})",
+            child_pids
+                .first()
+                .map(|pid| pid.as_raw())
+                .unwrap_or_default()
+        );
+        jobs().lock().unwrap_or_else(|e| e.into_inner()).push(Job {
+            id,
+            pgid: process_group,
+            pids: child_pids,
+            stopped: false,
+        });
+        return 0;
+    }
+
+    let (status, stopped) = if embedded_background {
+        wait_foreground(process_group, &mut child_pids)
+    } else {
+        with_tty_foreground(process_group, || {
+            wait_foreground(process_group, &mut child_pids)
+        })
+    };
+    if stopped {
+        let id = child_pids
+            .first()
+            .map(|pid| pid.as_raw() as u32)
+            .unwrap_or_default();
+        println!(
+            "
+[{id}] stopped"
+        );
+        jobs().lock().unwrap_or_else(|e| e.into_inner()).push(Job {
+            id,
+            pgid: process_group,
+            pids: child_pids,
+            stopped: true,
+        });
+    }
+    status
+}
+
+fn spawn_background_list(item: &language::ListItem) -> i32 {
+    let executable = match env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("mx: background: {error}");
+            return 1;
+        }
+    };
+    let mut command = Command::new(executable);
+    command
+        .arg("-c")
+        .arg(&item.source)
+        .env("MILI_BACKGROUND_SUBSHELL", "1")
+        .process_group(0);
+    match command.spawn() {
+        Ok(child) => {
+            let id = next_job_id();
+            println!("[{id}] started (pid {})", child.id());
+            jobs()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(Job {
+                    id,
+                    pgid: Pid::from_raw(id as i32),
+                    pids: vec![Pid::from_raw(id as i32)],
+                    stopped: false,
+                });
+            drop(child);
+            0
+        }
+        Err(error) => {
+            eprintln!("mx: background: {error}");
+            127
+        }
+    }
+}
+
+fn execute_and_or(command: &language::AndOr, background: bool) -> i32 {
+    let mut status = execute_pipeline(&command.first, background && command.rest.is_empty());
+    for (operator, pipeline) in &command.rest {
+        let should_run = match operator {
+            language::ConditionalOperator::And => status == 0,
+            language::ConditionalOperator::Or => status != 0,
+        };
+        if should_run {
+            status = execute_pipeline(pipeline, false);
+        }
+    }
+    status
+}
+
+fn execute_script(script: &language::Script) -> i32 {
+    let mut status = 0;
+    for item in &script.items {
+        status = if item.background && !item.command.rest.is_empty() {
+            spawn_background_list(item)
+        } else {
+            execute_and_or(&item.command, item.background)
+        };
+        set_last_status(status);
+    }
+    status
+}
+
+pub fn run_command(command_line: &str) -> ExitCode {
+    match language::parse(command_line) {
+        Ok(script) => ExitCode::from(execute_script(&script).clamp(0, 255) as u8),
+        Err(error) => {
+            eprintln!("mx: syntax error: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn startup_path() -> PathBuf {
+    let config_home = env::var_os("MILI_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    config_home.join("mili").join("milirc")
+}
+
+fn run_startup_file() {
+    let path = startup_path();
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    match language::parse(&contents) {
+        Ok(script) => {
+            let _ = execute_script(&script);
+        }
+        Err(error) => eprintln!("mx: {}: {error}", path.display()),
+    }
+}
+
+pub fn run_script_file(path: &std::path::Path) -> ExitCode {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => run_command(&contents),
+        Err(error) => {
+            eprintln!("mx: {}: {error}", path.display());
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn history_path() -> PathBuf {
+    let data_home = env::var_os("MILI_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/mili")))
+        .unwrap_or_else(|| PathBuf::from(".mili"));
+    data_home.join("shell_history")
+}
+
+pub fn run_interactive() -> ExitCode {
+    println!("MILI Shell {VERSION} — experimental preview");
+    println!("Type 'help' for builtins; 'exit' to return to your current shell.");
+    run_startup_file();
+
+    let path = history_path();
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("mx: cannot create history directory: {error}");
+    }
+
+    let mut editor = match Editor::<MiliHelper, DefaultHistory>::new() {
+        Ok(editor) => editor,
+        Err(error) => {
+            eprintln!("mx: cannot initialize line editor: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    editor.set_helper(Some(MiliHelper::new()));
+    let history_enabled = plugins::is_installed("history");
+    if history_enabled
+        && path.exists()
+        && let Err(error) = editor.load_history(&path)
+    {
+        eprintln!("mx: cannot load history: {error}");
+    }
+
+    loop {
+        match editor.readline(&prompt()) {
+            Ok(line) => {
+                let command = line.trim();
+                if command.is_empty() {
+                    continue;
+                }
+                if history_enabled {
+                    let _ = editor.add_history_entry(command);
+                }
+                match language::parse(command) {
+                    Ok(script) => {
+                        if script.items.len() == 1
+                            && script.items[0].command.first.commands.len() == 1
+                        {
+                            let words = script.items[0].command.first.commands[0]
+                                .words
+                                .iter()
+                                .map(expand_word)
+                                .collect::<Vec<_>>();
+                            if matches!(words.first().map(String::as_str), Some("exit" | "quit")) {
+                                break;
+                            }
+                        }
+                        let status = execute_script(&script);
+                        set_last_status(status);
+                    }
+                    Err(error) => eprintln!("mx: syntax error: {error}"),
+                }
+            }
+            Err(ReadlineError::Interrupted) => {
+                println!("^C");
+            }
+            Err(ReadlineError::Eof) => {
+                println!();
+                break;
+            }
+            Err(error) => {
+                eprintln!("mx: input error: {error}");
+                break;
+            }
+        }
+    }
+
+    if history_enabled && let Err(error) = editor.save_history(&path) {
+        eprintln!("mx: cannot save history: {error}");
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_parser_handles_quoted_arguments() {
+        let parsed = language::parse("printf '%s\\n' 'hello world'").unwrap();
+        assert_eq!(
+            parsed.items[0].command.first.commands[0]
+                .words
+                .iter()
+                .map(language::Word::literal)
+                .collect::<Vec<_>>(),
+            ["printf", "%s\\n", "hello world"]
+        );
+    }
+
+    #[test]
+    fn shell_parser_rejects_unclosed_quotes() {
+        assert!(language::parse("echo 'unfinished").is_err());
+    }
+
+    #[test]
+    fn expansion_respects_quote_modes_and_unquoted_field_splitting() {
+        // SAFETY: the test uses a unique variable name and removes it afterwards.
+        unsafe {
+            env::set_var("MILI_TEST_EXPANSION_9A2", "alpha beta");
+        }
+        let unquoted = language::Word {
+            parts: vec![language::WordPart {
+                text: "$MILI_TEST_EXPANSION_9A2".into(),
+                quote: language::QuoteMode::Unquoted,
+            }],
+        };
+        let double_quoted = language::Word {
+            parts: vec![language::WordPart {
+                text: "$MILI_TEST_EXPANSION_9A2".into(),
+                quote: language::QuoteMode::Double,
+            }],
+        };
+        let single_quoted = language::Word {
+            parts: vec![language::WordPart {
+                text: "$MILI_TEST_EXPANSION_9A2".into(),
+                quote: language::QuoteMode::Single,
+            }],
+        };
+        assert_eq!(expand_word_fields(&unquoted), ["alpha", "beta"]);
+        assert_eq!(expand_word_fields(&double_quoted), ["alpha beta"]);
+        assert_eq!(
+            expand_word_fields(&single_quoted),
+            ["$MILI_TEST_EXPANSION_9A2"]
+        );
+        // SAFETY: clean up the unique test variable.
+        unsafe {
+            env::remove_var("MILI_TEST_EXPANSION_9A2");
+        }
+    }
+}

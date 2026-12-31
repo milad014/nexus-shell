@@ -1,0 +1,137 @@
+# MILI Shell and Terminal Workspace
+
+MILI starts in its split-pane terminal workspace when launched without arguments from an interactive terminal. The standalone line-oriented shell remains available with mx shell.
+
+## Start
+
+~~~bash
+mx
+mx ui
+mx shell
+mx -c 'printf "%s\\n" "hello from MILI"'
+mx run ./scripts/dev.mx
+~~~
+
+## Shell language and execution
+
+The Rust shell has a separate lexer, parser, expansion stage, and process executor. Supported features currently include:
+
+- Simple commands and arguments.
+- Single quotes, double quotes, and backslash escaping.
+- Newline and semicolon command separators.
+- Pipelines with |.
+- Conditional execution with && and ||.
+- Background commands with &.
+- Input, output, append, and stderr redirections: <, >, >>, 2>.
+- Environment expansion: $NAME, braced variable names, $?, and $$.
+- Unquoted field splitting on whitespace.
+- Filename expansion for unquoted *, ?, and bracket patterns.
+- Command substitution with $(...) and legacy backtick syntax.
+- Leading tilde expansion.
+- Assignment prefixes such as NAME=value command.
+- Comments beginning with # at a token boundary.
+- Startup commands from ~/.config/mili/milirc.
+- Script execution with mx run FILE and sourcing with source FILE.
+
+Built-ins include cd, pwd, export, unset, clear, history, source, jobs, fg, bg, wait, help, and exit.
+
+Foreground pipelines run in their own process groups. MILI temporarily transfers terminal foreground ownership to the pipeline and restores it afterwards. Ctrl+C interrupts the foreground pipeline; Ctrl+Z stops it. Stopped and background jobs can be inspected with jobs, resumed with bg, brought to the foreground with fg, or waited for with wait.
+
+## Current shell-language limitations
+
+MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include compound commands such as if/for/while/case, shell functions, arrays, subshell groups, here-documents, process substitution, arithmetic expansion, parameter modifiers with default values, and file-descriptor duplication such as 2>&1. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
+
+Keep Zsh as the account's login shell until the compatibility and security checklist below is completed.
+
+## Terminal workspace
+
+The workspace uses a real pseudo-terminal for every pane, with an independent MILI shell process in each pane. A VT100-compatible terminal parser renders ANSI colors, cursor movement, alternate screens, and terminal output. Interactive terminal programs can run inside panes; the workspace does not capture commands into a non-interactive output buffer.
+
+Workspace capabilities:
+
+- Nested split groups: vertical and horizontal layouts can coexist in one workspace.
+- Split tree reflows recursively when panes are added or closed.
+- Exiting a pane's shell closes that pane; exiting the final pane returns to the parent terminal.
+- Independent shell sessions, current directories, environment, and job tables.
+- Pane resizing and terminal-size propagation.
+- Click-to-focus and keyboard pane switching.
+- Per-pane scrollback with mouse wheel or Ctrl+PageUp / Ctrl+PageDown.
+- Searchable Command Palette.
+- Closing a pane terminates its shell session.
+- Each pane uses a real PTY, so interactive programs can use terminal input and terminal control sequences.
+
+### Workspace shortcuts
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+P | Open Command Palette |
+| Ctrl+B | Create a vertical split |
+| Ctrl+Shift+B | Create a horizontal split |
+| Ctrl+Tab | Switch active pane |
+| Ctrl+W | Close active pane |
+| Ctrl+Q | Quit workspace |
+| Ctrl+Alt+Left / Right | Resize active vertical pane |
+| Ctrl+Alt+Up / Down | Resize active horizontal pane |
+| Ctrl+PageUp / PageDown | Scroll pane history |
+| Mouse click | Focus a pane |
+| Mouse wheel | Scroll active pane |
+| Tab | Shell completion |
+| Up / Down | Shell command history |
+| Right | Accept an autosuggestion when available |
+
+The Command Palette includes pane creation, pane switching, close, resize, terminal clearing, project context, HTTP request builder, process and port inspection, workflow listing, plugin marketplace, help, and quit actions. The HTTP request builder opens as a full-screen terminal workbench with separate request and response panes; it does not launch an external GUI.
+
+## Built-in plugins
+
+Plugin state is stored in XDG_CONFIG_HOME/mili/plugins.toml or ~/.config/mili/plugins.toml.
+
+~~~bash
+mx plugin marketplace
+mx plugin install history autocomplete autosuggestions syntax-highlighting context-awareness http-client process-manager port-manager workflow-recorder
+mx plugin remove autosuggestions
+mx plugin remove syntax-highlighting
+~~~
+
+Available built-in plugins:
+
+- history — persistent command history and history navigation.
+- autocomplete — executable and filesystem path completion with Tab.
+- autosuggestions — suggestions from prior commands, accepted with Right.
+- syntax-highlighting — live syntax feedback in the command editor.
+- context-awareness — detect common project markers and show relevant suggestions.
+- http-client — interactive HTTP request builder using curl.
+- process-manager — inspect processes and request graceful SIGTERM after confirmation.
+- port-manager — inspect listening sockets and request release of a port after confirmation.
+- workflow-recorder — record named command sequences and replay them step by step.
+
+Use `mx plugin marketplace` to browse the built-in catalog. `mx workflow record NAME` starts a recorder; enter one command per line, then `:save`. `mx workflow show NAME` inspects a workflow and `mx workflow run NAME` replays it, stopping on the first failing step. Workflows are stored locally under `~/.config/mili/workflows/`.
+
+Developer tools:
+
+~~~bash
+mx context
+mx http                    # Open the full-screen HTTP workbench
+mx process list
+mx process search node
+mx process show PID
+mx process kill PID
+mx ports list
+mx ports release PORT
+~~~
+
+Process termination and port release require explicit confirmation. Port release uses `ss` to inspect listeners and `lsof` to resolve owning PIDs; install `iproute2` and `lsof` for full functionality. The HTTP workbench requires `curl` and stays inside the current terminal session. Use Left/Right to choose the method, Tab / Shift+Tab to move between fields, Enter to add a line in Headers or Body, F5 or Ctrl+Enter to send, PageUp/PageDown to scroll the response, and Esc to close the workbench.
+
+The current catalog contains built-in, auditable feature modules. Third-party downloadable executable plugins, remote repositories, plugin signatures, and a plugin sandbox are not implemented. MILI does not silently execute downloaded plugin code.
+
+## Login-shell migration checklist
+
+Do not change the account's login shell yet. Before doing so, MILI still needs:
+
+1. Broader POSIX/Bash compatibility tests and a documented compatibility profile.
+2. A security audit for expansion, command substitution, file redirections, and script execution.
+3. SSH, login/non-login, non-interactive, and system-tool compatibility tests.
+4. Robust signal and terminal restoration tests across abnormal exits.
+5. A stable install/uninstall path and a tested recovery procedure.
+6. A release candidate and user acceptance testing.
+
+The current workspace and shell are installed as opt-in commands. The user's existing Zsh login shell is not modified.

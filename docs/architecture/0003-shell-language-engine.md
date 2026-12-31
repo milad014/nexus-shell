@@ -1,0 +1,61 @@
+# 0003 — MILI Shell Language Engine
+
+- Status: Accepted for the incremental MILI shell.
+- Implementation: src/shell/language.rs and src/shell.rs.
+
+## Context
+
+A shell must preserve quote provenance and operator boundaries. Splitting command lines into whitespace-delimited strings loses information needed for variable expansion, field splitting, globbing, and command substitution.
+
+## Decision
+
+The shell is separated into four stages:
+
+1. Lexer: produces typed tokens, preserves quote provenance, and reports byte-offset syntax errors.
+2. Parser: builds a typed AST for scripts, conditional lists, pipelines, commands, words, and redirections.
+3. Expansion: handles environment variables, command substitution, leading tilde, unquoted field splitting, and unquoted filename patterns.
+4. Executor: runs commands and pipelines, applies redirections, evaluates conditional lists, and manages background process groups.
+
+The AST shape is:
+
+~~~
+Script
+└── ListItem*
+    ├── AndOr
+    │   ├── Pipeline
+    │   │   └── Command*
+    │   │       ├── Word*
+    │   │       └── Redirection*
+    │   └── (ConditionalOperator, Pipeline)*
+    └── background
+~~~
+
+Words retain ordered fragments with quote provenance: Unquoted, Single, Double, and Escaped.
+
+## Supported grammar
+
+- Simple commands and arguments.
+- Single quotes, double quotes, and backslash escapes.
+- Pipelines: |
+- Conditional operators: && and ||
+- List separators: semicolon and newline.
+- Background marker: &
+- Redirections: <, >, >>, and 2>
+- Token-boundary comments.
+- Command substitution with $(...).
+
+## Process and terminal semantics
+
+Each foreground pipeline is placed in a process group. MILI transfers terminal foreground ownership to that group, waits for completion or stop, and restores the original foreground group. Background and stopped jobs are tracked for jobs, fg, bg, and wait. This is an incremental job-control implementation; it is not a claim of complete POSIX job-control conformance.
+
+## Known limitations
+
+Compound commands, functions, arrays, subshells, here-documents, process substitution, arithmetic expansion, parameter modifiers, file-descriptor duplication, full IFS semantics, and all POSIX/Bash corner cases remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
+
+## Consequences
+
+- Lexing and parsing are independently testable.
+- Quote provenance survives until expansion.
+- The executor consumes a typed AST rather than reparsing strings.
+- MILI can add grammar features without coupling them to terminal rendering.
+- The implementation is intentionally incremental and must not be advertised as a POSIX-compatible login shell yet.

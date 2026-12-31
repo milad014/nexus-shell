@@ -1,4 +1,4 @@
-# NEXUS Agent Contract (draft v0)
+# MILI Agent Contract (draft v0)
 
 ## Goals
 
@@ -14,7 +14,7 @@ Every command that supports --json returns this envelope:
       "error": null,
       "metadata": {
         "version": "0.3.0",
-        "runtime": "nexus-cli"
+        "runtime": "mili-cli"
       }
     }
 
@@ -77,7 +77,7 @@ The runtime must validate the executable, arguments, workspace, and requested ca
 
 ## Protocol adapters
 
-MCP exposes approved NEXUS tools to compatible clients. ACP integration provides a bridge to compatible coding agents. Neither adapter may bypass the same runtime permission checks.
+MCP exposes approved MILI tools to compatible clients. ACP integration provides a bridge to compatible coding agents. Neither adapter may bypass the same runtime permission checks.
 
 
 ## Implemented runtime methods (v0.2.0)

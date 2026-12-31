@@ -1,6 +1,6 @@
 # Security policy
 
-NEXUS is early-stage software and has not undergone an independent security audit.
+MILI is early-stage software and has not undergone an independent security audit.
 
 ## Reporting a vulnerability
 

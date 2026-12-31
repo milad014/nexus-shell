@@ -1,6 +1,6 @@
-# Contributing to NEXUS
+# Contributing to MILI
 
-Thanks for your interest in NEXUS. The project is early-stage, so small, well-scoped contributions are especially helpful.
+Thanks for your interest in MILI. The project is early-stage, so small, well-scoped contributions are especially helpful.
 
 ## Before opening a pull request
 
@@ -16,7 +16,7 @@ Thanks for your interest in NEXUS. The project is early-stage, so small, well-sc
 cargo fmt --check
 cargo test --locked
 cargo build --release --locked
-zsh -n shell/zsh/nexus.zsh
+zsh -n shell/zsh/mili.zsh
 ~~~
 
 ## Design guidelines

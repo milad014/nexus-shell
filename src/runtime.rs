@@ -39,7 +39,7 @@ fn rpc(method: &str) -> Result<Value, String> {
         .map_err(|e| format!("Agent Runtime is unavailable: {e}"))?;
     let request = json!({
         "jsonrpc": "2.0",
-        "id": "nx-cli",
+        "id": "mx-cli",
         "method": method,
         "params": {}
     });
@@ -73,7 +73,7 @@ pub fn start() -> Result<Value, String> {
         return Ok(json!({"state": "running", "already_running": true, "socket": socket_path()}));
     }
 
-    let executable = env::current_exe().map_err(|e| format!("Cannot locate nx executable: {e}"))?;
+    let executable = env::current_exe().map_err(|e| format!("Cannot locate mx executable: {e}"))?;
     Command::new(executable)
         .args(["daemon", "run"])
         .stdin(Stdio::null())

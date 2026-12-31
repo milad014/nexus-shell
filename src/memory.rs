@@ -184,13 +184,13 @@ pub fn record(command: &str, cwd: &str, exit_code: i32) -> Result<Value, String>
             | "false"
             | "whoami"
             | "date"
-            | "nx"
+            | "mx"
     );
     let suggestion = if exit_code == 0 && repeated >= 5 && !low_value {
         let fingerprint = format!("shortcut:{cwd}:{command}");
         let title = format!("Create a shortcut for {command}");
         let content = format!(
-            "This command has succeeded {repeated} times in {cwd}. Consider creating a named alias or reusable project recipe. NEXUS has not changed your shell configuration."
+            "This command has succeeded {repeated} times in {cwd}. Consider creating a named alias or reusable project recipe. MILI has not changed your shell configuration."
         );
         let inserted = db.execute(
             "INSERT OR IGNORE INTO suggestions(fingerprint,kind,title,content,evidence,created_at)
@@ -361,7 +361,7 @@ pub fn insights() -> Result<Value, String> {
         let fingerprint = format!("shortcut:{cwd}:{command}");
         let title = format!("Create a shortcut for {command}");
         let content = format!(
-            "This command has succeeded {successes} times in {cwd}. Consider creating a named alias or reusable project recipe. NEXUS has not changed your shell configuration."
+            "This command has succeeded {successes} times in {cwd}. Consider creating a named alias or reusable project recipe. MILI has not changed your shell configuration."
         );
         db.execute(
             "INSERT OR IGNORE INTO suggestions(fingerprint,kind,title,content,evidence,created_at)
@@ -426,7 +426,7 @@ pub fn feedback_last(outcome: &str, note: &str) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
 
     let Some((suggestion_id, title, content)) = suggestion else {
-        return Err("No pending suggestion to rate. Run nx insights first.".into());
+        return Err("No pending suggestion to rate. Run mx insights first.".into());
     };
 
     db.execute(
@@ -550,7 +550,7 @@ pub fn diagnose_last() -> Result<Value, String> {
             json!({"event_id": event_id, "command": successful_command, "note": "This exact command succeeded previously in this directory; compare environment changes before retrying."})
         }),
         "related_successful_commands": related_successes,
-        "safety": "NEXUS does not execute a suggested command automatically."
+        "safety": "MILI does not execute a suggested command automatically."
     }))
 }
 

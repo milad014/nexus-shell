@@ -1,8 +1,13 @@
+mod devtools;
 mod memory;
+mod plugins;
 mod runtime;
+mod shell;
 mod speech;
+mod workspace;
 
 use std::env;
+use std::io::IsTerminal;
 use std::process::{Command, ExitCode};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,7 +32,7 @@ fn emit_json(success: bool, data: &str, error: Option<&str>) {
         .map(|e| format!("\"{}\"", json_escape(e)))
         .unwrap_or_else(|| "null".into());
     println!(
-        "{{\"success\":{},\"data\":{},\"error\":{},\"metadata\":{{\"version\":\"{}\",\"runtime\":\"nexus-cli\"}}}}",
+        "{{\"success\":{},\"data\":{},\"error\":{},\"metadata\":{{\"version\":\"{}\",\"runtime\":\"mili-cli\"}}}}",
         success, data, error, VERSION
     );
 }
@@ -41,37 +46,50 @@ fn command_exists(name: &str) -> bool {
 }
 
 fn help() {
-    println!("NEXUS {VERSION} - Agent-native developer environment");
+    println!("MILI {VERSION} - Agent-native developer environment");
     println!();
-    println!("USAGE: nx <command> [options]");
+    println!("USAGE: mx <command> [options]");
     println!();
     println!("CORE:");
-    println!("  nx help                       Show this help");
-    println!("  nx version                    Print version");
-    println!("  nx doctor [--json]            Check the local environment");
-    println!("  nx system inspect [--json]    Inspect host and runtime");
-    println!("  nx project analyze [--json]   Identify the current project");
+    println!("  mx help                       Show this help");
+    println!("  mx version                    Print version");
+    println!("  mx doctor [--json]            Check the local environment");
+    println!("  mx system inspect [--json]    Inspect host and runtime");
+    println!("  mx project analyze [--json]   Identify the current project");
     println!();
     println!("AGENTS:");
-    println!("  nx daemon start|status|stop   Manage the persistent Agent Runtime");
-    println!("  nx agent list [--json]        List registered agents");
-    println!("  nx agent status [--json]      Show Agent Runtime status");
+    println!("  mx daemon start|status|stop   Manage the persistent Agent Runtime");
+    println!("  mx agent list [--json]        List registered agents");
+    println!("  mx agent status [--json]      Show Agent Runtime status");
     println!();
     println!("MEMORY & INTELLIGENCE:");
-    println!("  nx memory status              Show local memory status");
-    println!("  nx memory pause|resume        Pause or resume capture");
-    println!("  nx memory stats               Show memory statistics");
-    println!("  nx memory add                 Save a manual memory");
-    println!("  nx recall <query>             Search local history and memories");
-    println!("  nx why last                   Analyze the latest failed command");
-    println!("  nx insights                   Analyze usage patterns");
-    println!("  nx feedback last --correct|--wrong [--note TEXT]");
+    println!("  mx memory status              Show local memory status");
+    println!("  mx memory pause|resume        Pause or resume capture");
+    println!("  mx memory stats               Show memory statistics");
+    println!("  mx memory add                 Save a manual memory");
+    println!("  mx recall <query>             Search local history and memories");
+    println!("  mx why last                   Analyze the latest failed command");
+    println!("  mx insights                   Analyze usage patterns");
+    println!("  mx feedback last --correct|--wrong [--note TEXT]");
+    println!();
+    println!("SHELL PREVIEW:");
+    println!("  mx shell                      Start the experimental MILI shell");
+    println!("  mx parse <command>            Print the parsed shell AST");
+    println!("  mx ui                         Start the MILI split-pane workspace");
+    println!("  mx plugin [marketplace|list|install|remove] Manage MILI plugins");
+    println!("  mx context                     Inspect project context and suggestions");
+    println!("  mx http                        Build and send an interactive HTTP request");
+    println!("  mx process [list|search|show|kill] Inspect and manage processes");
+    println!("  mx ports [list|release PORT]   Inspect and release listening ports");
+    println!("  mx workflow [list|record|show|run] Record and replay command workflows");
+    println!("  mx -c \"COMMAND\"              Execute commands in MILI shell mode");
+    println!("  mx run <script>                Run a MILI shell script");
     println!();
     println!("SPEECH:");
-    println!("  nx speech status              Check local TinyASR model installation");
-    println!("  nx speech install --pack fa   Install the Persian TinyASR model");
-    println!("  nx listen [--duration 8]      Record from the microphone and transcribe");
-    println!("  nx transcribe <audio-file>    Transcribe an audio file offline");
+    println!("  mx speech status              Check local TinyASR model installation");
+    println!("  mx speech install --pack fa   Install the Persian TinyASR model");
+    println!("  mx listen [--duration 8]      Record from the microphone and transcribe");
+    println!("  mx transcribe <audio-file>    Transcribe an audio file offline");
     println!("  Use --language fa and --json where supported.");
     println!();
     println!("Machine-readable commands use a stable JSON envelope.");
@@ -102,7 +120,7 @@ fn doctor(json: bool) -> ExitCode {
             None,
         );
     } else {
-        println!("NEXUS environment check");
+        println!("MILI environment check");
         for (name, ok) in checks {
             println!("  {}  {}", if ok { "✓" } else { "✗" }, name);
         }
@@ -137,7 +155,7 @@ fn system_inspect(json: bool) -> ExitCode {
             None,
         );
     } else {
-        println!("NEXUS system profile");
+        println!("MILI system profile");
         println!("  OS       {os}");
         println!("  Arch     {arch}");
         println!(
@@ -243,7 +261,7 @@ fn agent_command(args: &[String], json: bool) -> ExitCode {
                     Some("Supported agent commands: list, status"),
                 );
             } else {
-                eprintln!("Usage: nx agent <list|status>");
+                eprintln!("Usage: mx agent <list|status>");
             }
             ExitCode::from(2)
         }
@@ -261,13 +279,13 @@ fn daemon_command(args: &[String], json: bool) -> ExitCode {
             return match runtime::run() {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("NEXUS Agent Runtime: {error}");
+                    eprintln!("MILI Agent Runtime: {error}");
                     ExitCode::from(1)
                 }
             };
         }
         _ => {
-            eprintln!("Usage: nx daemon <start|status|stop>");
+            eprintln!("Usage: mx daemon <start|status|stop>");
             return ExitCode::from(2);
         }
     };
@@ -278,7 +296,7 @@ fn daemon_command(args: &[String], json: bool) -> ExitCode {
                 emit_json(true, &data.to_string(), None);
             } else {
                 println!(
-                    "NEXUS Agent Runtime: {}",
+                    "MILI Agent Runtime: {}",
                     data.get("state")
                         .and_then(|v| v.as_str())
                         .unwrap_or("unknown")
@@ -293,7 +311,7 @@ fn daemon_command(args: &[String], json: bool) -> ExitCode {
             if json {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Agent Runtime: {error}");
+                eprintln!("MILI Agent Runtime: {error}");
             }
             ExitCode::from(1)
         }
@@ -327,7 +345,7 @@ fn memory_command(args: &[String], json_output: bool) -> ExitCode {
             memory::remember(&kind, &title, &content)
         }
         _ => {
-            eprintln!("Usage: nx memory <status|stats|pause|resume|add|record>");
+            eprintln!("Usage: mx memory <status|stats|pause|resume|add|record>");
             return ExitCode::from(2);
         }
     };
@@ -339,7 +357,7 @@ fn memory_command(args: &[String], json_output: bool) -> ExitCode {
             } else if args.first().map(String::as_str) == Some("record") {
                 if let Some(suggestion) = data.get("suggestion").filter(|value| !value.is_null()) {
                     println!();
-                    println!("NEXUS Adaptive Suggestion");
+                    println!("MILI Adaptive Suggestion");
                     println!(
                         "{}",
                         suggestion
@@ -355,11 +373,11 @@ fn memory_command(args: &[String], json_output: bool) -> ExitCode {
                             .unwrap_or("")
                     );
                     println!(
-                        "Rate it with: nx feedback last --correct  |  nx feedback last --wrong"
+                        "Rate it with: mx feedback last --correct  |  mx feedback last --wrong"
                     );
                 }
             } else {
-                println!("NEXUS Memory");
+                println!("MILI Memory");
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&data).unwrap_or_default()
@@ -371,7 +389,7 @@ fn memory_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Memory: {error}");
+                eprintln!("MILI Memory: {error}");
             }
             ExitCode::from(1)
         }
@@ -386,7 +404,7 @@ fn recall_command(args: &[String], json_output: bool) -> ExitCode {
         .collect::<Vec<_>>()
         .join(" ");
     if query.trim().is_empty() {
-        eprintln!("Usage: nx recall <search terms>");
+        eprintln!("Usage: mx recall <search terms>");
         return ExitCode::from(2);
     }
     match memory::recall(&query) {
@@ -394,7 +412,7 @@ fn recall_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(true, &data.to_string(), None);
             } else {
-                println!("NEXUS Recall · {}", query);
+                println!("MILI Recall · {}", query);
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&data).unwrap_or_default()
@@ -406,7 +424,7 @@ fn recall_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Recall: {error}");
+                eprintln!("MILI Recall: {error}");
             }
             ExitCode::from(1)
         }
@@ -415,7 +433,7 @@ fn recall_command(args: &[String], json_output: bool) -> ExitCode {
 
 fn why_command(args: &[String], json_output: bool) -> ExitCode {
     if args.first().map(String::as_str) != Some("last") {
-        eprintln!("Usage: nx why last");
+        eprintln!("Usage: mx why last");
         return ExitCode::from(2);
     }
     match memory::diagnose_last() {
@@ -423,7 +441,7 @@ fn why_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(true, &data.to_string(), None);
             } else {
-                println!("NEXUS Error Intelligence");
+                println!("MILI Error Intelligence");
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&data).unwrap_or_default()
@@ -435,7 +453,7 @@ fn why_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Diagnosis: {error}");
+                eprintln!("MILI Diagnosis: {error}");
             }
             ExitCode::from(1)
         }
@@ -448,7 +466,7 @@ fn insights_command(json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(true, &data.to_string(), None);
             } else {
-                println!("NEXUS Adaptive Insights");
+                println!("MILI Adaptive Insights");
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&data).unwrap_or_default()
@@ -460,7 +478,7 @@ fn insights_command(json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Insights: {error}");
+                eprintln!("MILI Insights: {error}");
             }
             ExitCode::from(1)
         }
@@ -469,7 +487,7 @@ fn insights_command(json_output: bool) -> ExitCode {
 
 fn feedback_command(args: &[String], json_output: bool) -> ExitCode {
     if args.first().map(String::as_str) != Some("last") {
-        eprintln!("Usage: nx feedback last --correct|--wrong [--note TEXT]");
+        eprintln!("Usage: mx feedback last --correct|--wrong [--note TEXT]");
         return ExitCode::from(2);
     }
     let outcome = if args.iter().any(|arg| arg == "--correct") {
@@ -494,7 +512,7 @@ fn feedback_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Feedback: {error}");
+                eprintln!("MILI Feedback: {error}");
             }
             ExitCode::from(1)
         }
@@ -509,7 +527,7 @@ fn speech_command(args: &[String], json_output: bool) -> ExitCode {
             speech::install(&pack)
         }
         _ => {
-            eprintln!("Usage: nx speech <status|install --pack fa>");
+            eprintln!("Usage: mx speech <status|install --pack fa>");
             return ExitCode::from(2);
         }
     };
@@ -518,7 +536,7 @@ fn speech_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(true, &data.to_string(), None);
             } else {
-                println!("NEXUS Speech");
+                println!("MILI Speech");
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&data).unwrap_or_default()
@@ -530,7 +548,7 @@ fn speech_command(args: &[String], json_output: bool) -> ExitCode {
             if json_output {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Speech: {error}");
+                eprintln!("MILI Speech: {error}");
             }
             ExitCode::from(1)
         }
@@ -553,7 +571,7 @@ fn speech_result(result: Result<speech::SpeechResult, String>, json_output: bool
             if json_output {
                 emit_json(false, "null", Some(&error));
             } else {
-                eprintln!("NEXUS Speech: {error}");
+                eprintln!("MILI Speech: {error}");
             }
             ExitCode::from(1)
         }
@@ -573,7 +591,7 @@ fn transcribe_command(args: &[String], json_output: bool) -> ExitCode {
         .iter()
         .find(|arg| !arg.starts_with("--") && *arg != "transcribe")
     else {
-        eprintln!("Usage: nx transcribe <audio-file> [--language fa] [--json]");
+        eprintln!("Usage: mx transcribe <audio-file> [--language fa] [--json]");
         return ExitCode::from(2);
     };
     let language = option_value(args, "--language").unwrap_or_else(|| "fa".into());
@@ -585,7 +603,23 @@ fn transcribe_command(args: &[String], json_output: bool) -> ExitCode {
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.is_empty() && std::io::stdin().is_terminal() {
+        return match workspace::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("mx: workspace: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let json = args.iter().any(|arg| arg == "--json");
+    if args.first().map(String::as_str) == Some("-c") {
+        let Some(command_line) = args.get(1) else {
+            eprintln!("Usage: mx -c \"COMMAND\"");
+            return ExitCode::from(2);
+        };
+        return shell::run_command(command_line);
+    }
     let command = args.first().map(String::as_str).unwrap_or("help");
     match command {
         "help" | "--help" | "-h" => {
@@ -593,10 +627,49 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "version" | "--version" | "-V" => {
-            println!("nx {VERSION}");
+            println!("mx {VERSION}");
             ExitCode::SUCCESS
         }
         "doctor" => doctor(json),
+        "shell" => shell::run_interactive(),
+        "ui" | "workspace" => match workspace::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("mx: workspace: {error}");
+                ExitCode::from(1)
+            }
+        },
+        "plugin" => ExitCode::from(plugins::run_cli(&args[1..]).clamp(0, 255) as u8),
+        "context" => ExitCode::from(devtools::run_cli("context", &args[1..]) as u8),
+        "http" => ExitCode::from(devtools::run_cli("http", &args[1..]) as u8),
+        "process" | "ps" => ExitCode::from(devtools::run_cli("process", &args[1..]) as u8),
+        "ports" => ExitCode::from(devtools::run_cli("ports", &args[1..]) as u8),
+        "workflow" => ExitCode::from(devtools::run_cli("workflow", &args[1..]) as u8),
+        "run" => {
+            let Some(path) = args.get(1) else {
+                eprintln!("Usage: mx run <script>");
+                return ExitCode::from(2);
+            };
+            shell::run_script_file(std::path::Path::new(path))
+        }
+        "parse" => {
+            let command_line = args[1..].join(" ");
+            if command_line.is_empty() {
+                eprintln!("Usage: mx parse <command>");
+                ExitCode::from(2)
+            } else {
+                match shell::inspect_ast(&command_line) {
+                    Ok(ast) => {
+                        println!("{ast}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!("mx: syntax error: {error}");
+                        ExitCode::from(2)
+                    }
+                }
+            }
+        }
         "system" if args.get(1).map(String::as_str) == Some("inspect") => system_inspect(json),
         "project" if args.get(1).map(String::as_str) == Some("analyze") => project_analyze(json),
         "agent" => agent_command(&args[1..], json),
@@ -611,9 +684,9 @@ fn main() -> ExitCode {
         "transcribe" => transcribe_command(&args[1..], json),
         _ => {
             if json {
-                emit_json(false, "null", Some("Unknown command. Run nx help."));
+                emit_json(false, "null", Some("Unknown command. Run mx help."));
             } else {
-                eprintln!("Unknown command: {command}\nRun nx help.");
+                eprintln!("Unknown command: {command}\nRun mx help.");
             }
             ExitCode::from(2)
         }

@@ -5,7 +5,7 @@
 
 ## Context
 
-NEXUS must support long-running and concurrent agents without coupling their lifecycle to a terminal window or an interactive Zsh process. A shell exit, terminal crash, or prompt reload must not terminate an agent session.
+MILI must support long-running and concurrent agents without coupling their lifecycle to a terminal window or an interactive Zsh process. A shell exit, terminal crash, or prompt reload must not terminate an agent session.
 
 ## Decision
 

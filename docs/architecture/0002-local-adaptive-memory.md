@@ -5,7 +5,7 @@
 
 ## Context
 
-NEXUS should learn from the developer's local workflow, retrieve previous solutions, and make useful suggestions without depending on a remote account or a running language model.
+MILI should learn from the developer's local workflow, retrieve previous solutions, and make useful suggestions without depending on a remote account or a running language model.
 
 ## Decision
 

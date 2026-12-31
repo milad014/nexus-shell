@@ -80,6 +80,7 @@ fn help() {
     println!("  mx plugin install <name|github:OWNER/REPO[@REF]|PATH>");
     println!("  mx plugin registry [list|add|remove] Manage local plugin sources");
     println!("  mx plugin info|permissions <id> Inspect external plugin metadata");
+    println!("  mx plugin sandbox-check      Check Bubblewrap isolation primitives");
     println!("  mx context                     Inspect project context and suggestions");
     println!("  mx http                        Build and send an interactive HTTP request");
     println!("  mx process [list|search|show|kill] Inspect and manage processes");

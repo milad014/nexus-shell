@@ -58,3 +58,7 @@ GitHub installation uses a shallow clone without checkout or submodules and read
 - Signatures, dependency resolution, updates/rollback, a permission broker, and sandboxing are not implemented yet.
 
 See examples/plugins/hello-world/mili-plugin.toml for a minimal manifest.
+
+## Sandbox preflight
+
+Run `mx plugin sandbox-check` to verify that the host can create a Bubblewrap namespace with an isolated `/home` and `/tmp`, read-only system mounts, and no external IPv4 route. This is a host-capability check only; it does not execute plugin code or grant permissions. External plugin execution remains disabled until the sandbox runtime and permission broker are implemented and tested.

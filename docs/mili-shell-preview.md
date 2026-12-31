@@ -106,6 +106,7 @@ mx plugin remove sample-plugin
 An external repository must contain a root-level mili-plugin.toml manifest. MILI fetches GitHub repositories without checking out their worktree, reads only the manifest, records the resolved commit, and stores the manifest locally. Local-directory installation follows the same metadata-only path. Plugin-provided scripts, build files, hooks, and binaries are never run or copied during installation.
 
 Every external permission is denied by default. mx plugin permissions reports requested permissions and confirms that none are granted. mx plugin run deliberately refuses to execute external code until the sandbox and permission broker are implemented. The local registry is a user-managed alias list, not a centrally curated or signed public marketplace.
+Run `mx plugin sandbox-check` to test whether the host can provide the required Bubblewrap namespace, isolated home and temporary directories, and a network namespace without an external IPv4 route. This preflight does not execute plugins and does not enable any permission.
 
 Available built-in plugins:
 

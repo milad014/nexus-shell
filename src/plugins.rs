@@ -561,7 +561,7 @@ pub fn list() -> Result<String, String> {
             output.push_str(&format!("  {:<22} {}\n", entry.alias, entry.source));
         }
     }
-    output.push_str("\nCommands:\n  mx plugin install <builtin-name>\n  mx plugin install github:OWNER/REPO[@REF]\n  mx plugin registry add <alias> github:OWNER/REPO\n  mx plugin info <external-plugin-id>\n  mx plugin permissions <external-plugin-id>\n  mx plugin remove <name>\n");
+    output.push_str("\nCommands:\n  mx plugin install <builtin-name>\n  mx plugin install github:OWNER/REPO[@REF]\n  mx plugin registry add <alias> github:OWNER/REPO\n  mx plugin info <external-plugin-id>\n  mx plugin permissions <external-plugin-id>\n  mx plugin sandbox-check\n  mx plugin remove <name>\n");
     Ok(output)
 }
 
@@ -604,6 +604,42 @@ pub fn install(names: &[String]) -> Result<String, String> {
     }
 }
 
+fn sandbox_check() -> Result<String, String> {
+    let host_home = std::env::var("HOME").unwrap_or_else(|_| "/home/unknown".into());
+    let output = Command::new("bwrap")
+        .args([
+            "--unshare-all",
+            "--die-with-parent",
+            "--ro-bind", "/usr", "/usr",
+            "--ro-bind", "/lib", "/lib",
+            "--ro-bind", "/lib64", "/lib64",
+            "--ro-bind", "/etc", "/etc",
+            "--symlink", "usr/bin", "/bin",
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--tmpfs", "/tmp",
+            "--tmpfs", "/home",
+            "--setenv", "HOME", "/home/plugin",
+            "--setenv", "MILI_HOST_HOME", &host_home,
+            "--chdir", "/tmp",
+            "/usr/bin/sh", "-c",
+            "test ! -e \"$MILI_HOST_HOME\" && test -w /tmp && test \"$(wc -l < /proc/net/route)\" -eq 1 && echo MILI_SANDBOX_PREFLIGHT_OK",
+        ])
+        .output()
+        .map_err(|error| format!("could not start Bubblewrap: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Bubblewrap preflight failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.contains("MILI_SANDBOX_PREFLIGHT_OK") {
+        return Err("Bubblewrap preflight did not confirm filesystem and network isolation".into());
+    }
+    Ok("Bubblewrap is available. Preflight passed: host home is hidden, /tmp is isolated and writable, and no external IPv4 route is exposed.\nThis checks the host sandbox primitives only; external plugin execution remains disabled until the runtime and permission broker are implemented.".into())
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
     let result = match args.first().map(String::as_str) {
         None | Some("list" | "marketplace") => list(),
@@ -617,6 +653,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             })
         }
         Some("registry") => registry_command(&args[1..]),
+        Some("sandbox-check" | "sandbox") if args.len() == 1 => sandbox_check(),
         Some("install") if args.len() > 1 => install(&args[1..]),
         Some("remove" | "uninstall") if args.len() > 1 => remove(&args[1..]),
         Some("info" | "permissions") if args.len() == 2 => {

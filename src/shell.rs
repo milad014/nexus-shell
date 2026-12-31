@@ -1005,14 +1005,18 @@ fn execute_script(script: &language::Script) -> i32 {
     status
 }
 
-pub fn run_command(command_line: &str) -> ExitCode {
+pub fn run_command_code(command_line: &str) -> i32 {
     match language::parse(command_line) {
-        Ok(script) => ExitCode::from(execute_script(&script).clamp(0, 255) as u8),
+        Ok(script) => execute_script(&script).clamp(0, 255),
         Err(error) => {
             eprintln!("mx: syntax error: {error}");
-            ExitCode::from(2)
+            2
         }
     }
+}
+
+pub fn run_command(command_line: &str) -> ExitCode {
+    ExitCode::from(run_command_code(command_line) as u8)
 }
 
 fn startup_path() -> PathBuf {

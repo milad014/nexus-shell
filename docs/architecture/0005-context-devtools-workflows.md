@@ -47,3 +47,39 @@ The current marketplace is a built-in feature catalog. It does not download or e
 ## GitHub Pages
 
 The static landing page lives at `docs/index.html`. `.github/workflows/pages.yml` builds and deploys the `docs/` directory on pushes to `main`. To activate the deployment for the repository, select **Settings → Pages → Build and deployment → Source: GitHub Actions**. The workflow needs the repository's Pages feature enabled.
+
+
+## Structured workflow engine (version 1)
+
+The original manually recorded plain-text .mx format remains supported. Structured workflows are TOML files stored beside legacy workflows. Create a starter with:
+
+    mx workflow init release-check
+
+Example workflow:
+
+    version = 1
+
+    [params]
+    package_manager = "pnpm"
+
+    [settings]
+    on_failure = "stop" # stop | continue
+
+    [[steps]]
+    name = "Install dependencies"
+    run = "{{package_manager}} install"
+    when = "always" # always | success | failure
+
+    [[steps]]
+    name = "Run tests"
+    run = "{{package_manager}} test"
+    when = "success"
+
+    [[steps]]
+    name = "Report previous exit code"
+    run = "printf 'Last exit: {{last_exit}}\\n'"
+    when = "always"
+
+Use mx workflow run NAME --dry-run to inspect expanded commands without executing them. Override declared parameters with --set=KEY=VALUE. Placeholder values are shell-quoted before parsing; they are passed as arguments, not interpreted as additional shell syntax. {{last_exit}} expands to the previous executed step's exit code. Step conditions are always, success, and failure. settings.on_failure controls whether a failed step stops the workflow or permits later eligible steps to run.
+
+Workflow names and parameter names are validated. Workflow files are local plaintext; do not store tokens or passwords in them. The engine is sequential. Per-step approvals, parallel execution, and external plugin actions remain future work.

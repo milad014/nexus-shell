@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{self, BufRead, Write},
     path::PathBuf,
     process::Command,
@@ -18,6 +18,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
+use serde::Deserialize;
 
 fn config_root() -> PathBuf {
     std::env::var_os("MILI_CONFIG_HOME")
@@ -611,10 +612,200 @@ fn workflow_path(name: &str) -> Result<PathBuf, String> {
     Ok(workflow_dir().join(format!("{name}.mx")))
 }
 
+fn workflow_toml_path(name: &str) -> Result<PathBuf, String> {
+    let mut path = workflow_path(name)?;
+    path.set_extension("toml");
+    Ok(path)
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkflowDocument {
+    version: u32,
+    #[serde(default)]
+    params: BTreeMap<String, String>,
+    #[serde(default)]
+    settings: WorkflowSettings,
+    steps: Vec<WorkflowStep>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkflowSettings {
+    #[serde(default = "default_failure_policy")]
+    on_failure: String,
+}
+
+impl Default for WorkflowSettings {
+    fn default() -> Self {
+        Self {
+            on_failure: default_failure_policy(),
+        }
+    }
+}
+
+fn default_failure_policy() -> String {
+    "stop".into()
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkflowStep {
+    name: String,
+    run: String,
+    #[serde(default = "default_step_condition")]
+    when: String,
+}
+
+fn default_step_condition() -> String {
+    "always".into()
+}
+
+fn parse_parameter_overrides(args: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut values = BTreeMap::new();
+    for arg in args {
+        let Some(pair) = arg.strip_prefix("--set=") else {
+            continue;
+        };
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or("parameter override must use --set=NAME=VALUE")?;
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("invalid parameter name '{key}'"));
+        }
+        values.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(values)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace("'", "'\\''"))
+}
+
+fn interpolate_workflow_command(
+    command: &str,
+    params: &BTreeMap<String, String>,
+    last_exit: i32,
+) -> Result<String, String> {
+    let mut rendered = String::new();
+    let mut remaining = command;
+    while let Some(start) = remaining.find("{{") {
+        rendered.push_str(&remaining[..start]);
+        let after_open = &remaining[start + 2..];
+        let end = after_open
+            .find("}}")
+            .ok_or("unclosed workflow placeholder; expected {{NAME}}")?;
+        let key = after_open[..end].trim();
+        let value = if key == "last_exit" {
+            last_exit.to_string()
+        } else {
+            let value = params
+                .get(key)
+                .ok_or_else(|| format!("missing workflow parameter '{key}'"))?;
+            shell_quote(value)
+        };
+        rendered.push_str(&value);
+        remaining = &after_open[end + 2..];
+    }
+    rendered.push_str(remaining);
+    Ok(rendered)
+}
+
+fn run_workflow_document(
+    name: &str,
+    document: &WorkflowDocument,
+    overrides: &BTreeMap<String, String>,
+    dry_run: bool,
+) -> Result<(), String> {
+    if document.version != 1 {
+        return Err(format!("unsupported workflow version {}", document.version));
+    }
+    if document.steps.is_empty() {
+        return Err("workflow contains no steps".into());
+    }
+    if !matches!(document.settings.on_failure.as_str(), "stop" | "continue") {
+        return Err("settings.on_failure must be 'stop' or 'continue'".into());
+    }
+    for key in overrides.keys() {
+        if !document.params.contains_key(key) {
+            return Err(format!("unknown workflow parameter '{key}'"));
+        }
+    }
+    let mut params = document.params.clone();
+    params.extend(overrides.clone());
+    for key in params.keys() {
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("invalid workflow parameter name '{key}'"));
+        }
+    }
+
+    println!("MILI Workflow · {name}");
+    println!(
+        "{} step(s) · failure policy: {}",
+        document.steps.len(),
+        document.settings.on_failure
+    );
+    let mut last_exit = 0;
+    for (index, step) in document.steps.iter().enumerate() {
+        if !matches!(step.when.as_str(), "always" | "success" | "failure") {
+            return Err(format!(
+                "step '{}' has invalid condition '{}'",
+                step.name, step.when
+            ));
+        }
+        let should_run = dry_run
+            || match step.when.as_str() {
+                "always" => true,
+                "success" => last_exit == 0,
+                "failure" => last_exit != 0,
+                _ => unreachable!(),
+            };
+        if !should_run {
+            println!(
+                "\x1b[90m[SKIP {}/{}]\x1b[0m {}",
+                index + 1,
+                document.steps.len(),
+                step.name
+            );
+            continue;
+        }
+        let command = interpolate_workflow_command(&step.run, &params, last_exit)
+            .map_err(|error| format!("step '{}': {error}", step.name))?;
+        println!(
+            "\x1b[36m[{} {}/{}]\x1b[0m {}",
+            if dry_run { "DRY" } else { "RUN" },
+            index + 1,
+            document.steps.len(),
+            step.name
+        );
+        println!("  $ {command}");
+        if dry_run {
+            continue;
+        }
+        last_exit = crate::shell::run_command_code(&command);
+        if last_exit != 0 {
+            eprintln!("  step failed with exit code {last_exit}");
+            if document.settings.on_failure == "stop" {
+                return Err(format!(
+                    "workflow stopped at step {} ({})",
+                    index + 1,
+                    step.name
+                ));
+            }
+        }
+    }
+    if dry_run {
+        println!(
+            "Dry run complete; no commands were executed. Conditions are displayed, not evaluated."
+        );
+    } else {
+        println!("Workflow completed (last exit: {last_exit}).");
+    }
+    Ok(())
+}
+
 pub fn workflow(args: &[String]) -> Result<(), String> {
+    let name = args.get(1).map(String::as_str);
     match args.first().map(String::as_str) {
         Some("record") => {
-            let name = args.get(1).ok_or("usage: mx workflow record <NAME>")?;
+            let name = name.ok_or("usage: mx workflow record <NAME>")?;
             let path = workflow_path(name)?;
             std::fs::create_dir_all(workflow_dir()).map_err(|e| e.to_string())?;
             println!("Recording workflow '{name}'. Enter one command per line.");
@@ -623,82 +814,103 @@ pub fn workflow(args: &[String]) -> Result<(), String> {
             let mut lines = Vec::new();
             for line in stdin.lock().lines() {
                 let line = line.map_err(|e| e.to_string())?;
-                if line.trim() == ":save" {
-                    break;
-                }
-                if line.trim() == ":cancel" {
-                    println!("Recording cancelled.");
-                    return Ok(());
-                }
-                if !line.trim().is_empty() {
-                    lines.push(line);
-                }
+                if line.trim() == ":save" { break; }
+                if line.trim() == ":cancel" { println!("Recording cancelled."); return Ok(()); }
+                if !line.trim().is_empty() { lines.push(line); }
             }
-            if lines.is_empty() {
-                return Err("empty workflow was not saved".into());
-            }
+            if lines.is_empty() { return Err("empty workflow was not saved".into()); }
             std::fs::write(&path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
-            println!("Saved {} step(s) to {}", lines.len(), path.display());
+            println!("Saved {} legacy step(s) to {}", lines.len(), path.display());
+            Ok(())
+        }
+        Some("init") => {
+            let name = name.ok_or("usage: mx workflow init <NAME>")?;
+            let path = workflow_toml_path(name)?;
+            if path.exists() { return Err(format!("workflow already exists: {}", path.display())); }
+            std::fs::create_dir_all(workflow_dir()).map_err(|e| e.to_string())?;
+            let template = r#"version = 1
+
+[params]
+package_manager = "pnpm"
+
+[settings]
+on_failure = "stop" # stop | continue
+
+[[steps]]
+name = "Install dependencies"
+run = "{{package_manager}} install"
+when = "always" # always | success | failure
+
+[[steps]]
+name = "Run tests"
+run = "{{package_manager}} test"
+when = "success"
+
+[[steps]]
+name = "Report previous exit code"
+run = "printf 'Last exit: {{last_exit}}\\n'"
+when = "always"
+"#;
+            std::fs::write(&path, template).map_err(|e| e.to_string())?;
+            println!("Created workflow template: {}", path.display());
+            println!("Edit it, then run: mx workflow run {name} --dry-run");
             Ok(())
         }
         Some("run") => {
-            let name = args.get(1).ok_or("usage: mx workflow run <NAME>")?;
-            let path = workflow_path(name)?;
-            let contents =
-                std::fs::read_to_string(&path).map_err(|e| format!("cannot read workflow: {e}"))?;
-            println!("Running workflow '{name}'...");
-            for (index, line) in contents.lines().enumerate() {
-                println!(
-                    "\x1b[36m[{}/{}]\x1b[0m {line}",
-                    index + 1,
-                    contents.lines().count()
-                );
-                let status = crate::shell::run_command(line);
-                if status != std::process::ExitCode::SUCCESS {
-                    return Err(format!(
-                        "workflow stopped at step {} (status {:?})",
-                        index + 1,
-                        status
-                    ));
+            let name = name.ok_or("usage: mx workflow run <NAME> [--dry-run] [--set=KEY=VALUE]")?;
+            let toml_path = workflow_toml_path(name)?;
+            let overrides = parse_parameter_overrides(args)?;
+            let dry_run = args.iter().any(|arg| arg == "--dry-run");
+            if toml_path.is_file() {
+                let raw = std::fs::read_to_string(&toml_path).map_err(|e| e.to_string())?;
+                let document: WorkflowDocument = toml::from_str(&raw).map_err(|e| format!("invalid workflow TOML: {e}"))?;
+                run_workflow_document(name, &document, &overrides, dry_run)
+            } else {
+                if !overrides.is_empty() { return Err("--set parameters require a TOML workflow; create one with workflow init".into()); }
+                let path = workflow_path(name)?;
+                let contents = std::fs::read_to_string(&path).map_err(|e| format!("cannot read workflow: {e}"))?;
+                println!("Running legacy workflow '{name}'...");
+                let commands = contents.lines().filter(|line| !line.trim().is_empty()).collect::<Vec<_>>();
+                for (index, line) in commands.iter().enumerate() {
+                    println!("\x1b[36m[{}/{}]\x1b[0m {line}", index + 1, commands.len());
+                    if dry_run { continue; }
+                    let status = crate::shell::run_command(line);
+                    if status != std::process::ExitCode::SUCCESS {
+                        return Err(format!("workflow stopped at step {} (status {:?})", index + 1, status));
+                    }
                 }
+                if dry_run { println!("Dry run complete; no commands were executed."); }
+                else { println!("Workflow completed."); }
+                Ok(())
             }
-            println!("Workflow completed.");
-            Ok(())
         }
         Some("list") | None => {
             let dir = workflow_dir();
-            if !dir.exists() {
-                println!("No workflows recorded yet.");
-                return Ok(());
-            }
-            let mut files = std::fs::read_dir(&dir)
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "mx"))
+            if !dir.exists() { println!("No workflows recorded yet."); return Ok(()); }
+            let mut files = std::fs::read_dir(&dir).map_err(|e| e.to_string())?
+                .filter_map(Result::ok).map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "mx" || e == "toml"))
                 .collect::<Vec<_>>();
             files.sort();
             for file in files {
-                let count = std::fs::read_to_string(&file)
-                    .map(|s| s.lines().count())
-                    .unwrap_or(0);
-                println!(
-                    "  {:<24} {count} step(s)",
-                    file.file_stem().unwrap_or_default().to_string_lossy()
-                );
+                let count = std::fs::read_to_string(&file).map(|s| {
+                    if file.extension().is_some_and(|ext| ext == "toml") {
+                        toml::from_str::<WorkflowDocument>(&s).map(|doc| doc.steps.len()).unwrap_or(0)
+                    } else { s.lines().filter(|line| !line.trim().is_empty()).count() }
+                }).unwrap_or(0);
+                println!("  {:<24} {count} step(s) [{}]", file.file_stem().unwrap_or_default().to_string_lossy(),
+                    if file.extension().is_some_and(|ext| ext == "toml") { "v1" } else { "legacy" });
             }
             Ok(())
         }
         Some("show") => {
-            let name = args.get(1).ok_or("usage: mx workflow show <NAME>")?;
-            let path = workflow_path(name)?;
-            println!(
-                "{}",
-                std::fs::read_to_string(path).map_err(|e| e.to_string())?
-            );
+            let name = name.ok_or("usage: mx workflow show <NAME>")?;
+            let toml_path = workflow_toml_path(name)?;
+            let path = if toml_path.is_file() { toml_path } else { workflow_path(name)? };
+            println!("{}", std::fs::read_to_string(path).map_err(|e| e.to_string())?);
             Ok(())
         }
-        _ => Err("usage: mx workflow [list|record NAME|show NAME|run NAME]".into()),
+        _ => Err("usage: mx workflow [list|init NAME|record NAME|show NAME|run NAME [--dry-run] [--set=KEY=VALUE]]".into()),
     }
 }
 
@@ -736,12 +948,48 @@ pub fn run_cli(group: &str, args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::workflow_path;
+    use super::{interpolate_workflow_command, workflow_path};
+    use std::collections::BTreeMap;
 
     #[test]
     fn workflow_names_cannot_escape_the_workflow_directory() {
         assert!(workflow_path("release-check").is_ok());
         assert!(workflow_path("../outside").is_err());
         assert!(workflow_path("with spaces").is_err());
+    }
+
+    #[test]
+    fn structured_workflows_default_to_fail_fast() {
+        let document: super::WorkflowDocument = toml::from_str(
+            r#"version = 1
+[[steps]]
+name = "Build"
+run = "cargo build"
+"#,
+        )
+        .unwrap();
+        assert_eq!(document.settings.on_failure, "stop");
+    }
+
+    #[test]
+    fn workflow_parameters_are_interpolated_without_evaluating_them() {
+        let params = BTreeMap::from([("manager".to_owned(), "pnpm".to_owned())]);
+        assert_eq!(
+            interpolate_workflow_command("{{manager}} install && echo {{last_exit}}", &params, 7)
+                .unwrap(),
+            "'pnpm' install && echo 7"
+        );
+        assert!(interpolate_workflow_command("echo {{missing}}", &params, 0).is_err());
+        let hostile = BTreeMap::from([("value".to_owned(), "ok; touch /tmp/pwned".to_owned())]);
+        assert_eq!(
+            interpolate_workflow_command("echo {{value}}", &hostile, 0).unwrap(),
+            "echo 'ok; touch /tmp/pwned'"
+        );
+        let quote = BTreeMap::from([("value".to_owned(), "it's safe".to_owned())]);
+        assert_eq!(
+            interpolate_workflow_command("echo {{value}}", &quote, 0).unwrap(),
+            "echo 'it'\\''s safe'"
+        );
+        assert!(interpolate_workflow_command("echo {{manager", &params, 0).is_err());
     }
 }

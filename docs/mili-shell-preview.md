@@ -135,3 +135,12 @@ Do not change the account's login shell yet. Before doing so, MILI still needs:
 6. A release candidate and user acceptance testing.
 
 The current workspace and shell are installed as opt-in commands. The user's existing Zsh login shell is not modified.
+
+
+## Structured workflows
+
+The original manual recorder remains available with mx workflow record NAME. For a structured workflow, run mx workflow init NAME and edit the generated TOML file. Version 1 supports declared parameters ({{name}}), {{last_exit}}, step conditions (always, success, failure), on_failure stop/continue policy, and --dry-run. Override declared values with --set=KEY=VALUE. Example:
+
+    mx workflow run release-check --dry-run --set=package_manager=npm
+
+mx workflow show NAME and mx workflow list support both structured TOML and legacy .mx files. Workflow files are local plaintext; do not store secrets in them.

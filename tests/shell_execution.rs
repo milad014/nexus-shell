@@ -154,3 +154,87 @@ fn supports_legacy_backtick_command_substitution() {
         "legacy substitution"
     );
 }
+
+fn mx_with_config(args: &[&str], config: &std::path::Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mx"))
+        .args(args)
+        .env("MILI_CONFIG_HOME", config)
+        .output()
+        .expect("MILI command should launch")
+}
+
+#[test]
+fn structured_workflows_support_dry_run_parameters_and_failure_conditions() {
+    let config = temp_dir("structured-workflow");
+    let installed = mx_with_config(&["plugin", "install", "workflow-recorder"], &config);
+    assert!(installed.status.success());
+
+    let workflows = config.join("mili/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    let result_file = config.join("workflow-result.txt");
+    let skipped_file = config.join("workflow-skipped.txt");
+    let document = r#"version = 1
+
+[params]
+value = "default"
+
+[settings]
+on_failure = "continue"
+
+[[steps]]
+name = "Fail intentionally"
+run = "false"
+when = "always"
+
+[[steps]]
+name = "Skip success-only step"
+run = "printf no > '__SKIPPED__'"
+when = "success"
+
+[[steps]]
+name = "Handle failure"
+run = "printf {{value}} > '__RESULT__'"
+when = "failure"
+
+[[steps]]
+name = "Always report last exit"
+run = "printf '{{last_exit}}' >> '__RESULT__'"
+when = "always"
+"#
+    .replace("__SKIPPED__", &skipped_file.display().to_string())
+    .replace("__RESULT__", &result_file.display().to_string());
+    fs::write(workflows.join("conditional.toml"), document).unwrap();
+
+    let dry_run = mx_with_config(
+        &[
+            "workflow",
+            "run",
+            "conditional",
+            "--dry-run",
+            "--set=value=preview",
+        ],
+        &config,
+    );
+    assert!(
+        dry_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+    assert!(String::from_utf8_lossy(&dry_run.stdout).contains("preview"));
+    assert!(!result_file.exists());
+    assert!(!skipped_file.exists());
+
+    let run = mx_with_config(
+        &["workflow", "run", "conditional", "--set=value=executed"],
+        &config,
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(fs::read_to_string(&result_file).unwrap(), "executed0");
+    assert!(!skipped_file.exists());
+
+    fs::remove_dir_all(config).unwrap();
+}

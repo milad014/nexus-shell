@@ -23,7 +23,7 @@ Principles:
 | --- | --- |
 | Terminal | Rust shell, nested horizontal/vertical PTY workspace, Command Palette, shell completion and history |
 | Developer tools | Project context detection, interactive HTTP client, process and listening-port inspection |
-| Workflows | Record, inspect, and replay command sequences with fail-fast execution |
+| Workflows | TOML workflows with parameters, success/failure conditions, dry-run, and configurable failure policy; legacy recorder remains supported |
 | Plugins | Built-in plugin catalog for shell, context, HTTP, process, port, and workflow features |
 | Runtime | Per-user daemon over a permission-restricted Unix domain socket |
 | Memory | Local SQLite event history, manual memories, retrieval, feedback |
@@ -83,9 +83,11 @@ mx process search node
 mx process show 1234
 mx ports list
 mx workflow list
+mx workflow init release-check
+mx workflow run release-check --dry-run --set=package_manager=npm
 ~~~
 
-Launching mx in an interactive terminal starts the PTY-backed split-pane workspace. Use mx shell for the line-oriented shell, mx -c for one-shot commands, and mx run for script files. The workspace includes a searchable Command Palette and nested split groups, so horizontal and vertical splits can coexist. Built-in developer tools include project context, an interactive HTTP request builder, process and port management, and a workflow recorder. See the [MILI Shell guide](docs/mili-shell-preview.md) for shortcuts, plugin management, commands, and compatibility limits. The [MILI landing page](docs/index.html) is prepared for GitHub Pages. To publish it, open repository Settings → Pages → Build and deployment, select **GitHub Actions** as the source, and push to `main`; the included workflow deploys `docs/` automatically.
+Launching mx in an interactive terminal starts the PTY-backed split-pane workspace. Use mx shell for the line-oriented shell, mx -c for one-shot commands, and mx run for script files. The workspace includes a searchable Command Palette and nested split groups, so horizontal and vertical splits can coexist. Built-in developer tools include project context, an interactive HTTP request builder, process and port management, and a parameterized workflow engine with dry-run and conditional steps. See the [MILI Shell guide](docs/mili-shell-preview.md) for shortcuts, plugin management, commands, and compatibility limits. The [MILI landing page](docs/index.html) is prepared for GitHub Pages. To publish it, open repository Settings → Pages → Build and deployment, select **GitHub Actions** as the source, and push to `main`; the included workflow deploys `docs/` automatically.
 
 To enable the optional Zsh integration, add this line to ~/.zshrc:
 
@@ -226,6 +228,7 @@ CI runs formatting, tests, and a release build on pushes and pull requests.
 - [x] Interactive HTTP request builder
 - [x] Process and listening-port inspection
 - [x] Local workflow recording and replay
+- [x] Versioned TOML workflows with parameters, conditions, and dry-run
 - [x] Built-in plugin marketplace/catalog
 - [ ] Third-party plugin registry, signatures, and sandboxed execution
 

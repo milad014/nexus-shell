@@ -81,7 +81,7 @@ fn help() {
     println!("  mx http                        Build and send an interactive HTTP request");
     println!("  mx process [list|search|show|kill] Inspect and manage processes");
     println!("  mx ports [list|release PORT]   Inspect and release listening ports");
-    println!("  mx workflow [list|record|show|run] Record and replay command workflows");
+    println!("  mx workflow [list|init|record|show|run] Manage parameterized command workflows");
     println!("  mx -c \"COMMAND\"              Execute commands in MILI shell mode");
     println!("  mx run <script>                Run a MILI shell script");
     println!();

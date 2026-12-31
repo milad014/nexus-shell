@@ -283,7 +283,13 @@ fn git_command() -> Command {
         .arg("-c")
         .arg("core.hooksPath=/dev/null")
         .arg("-c")
-        .arg("protocol.file.allow=never");
+        .arg("protocol.file.allow=never")
+        .arg("-c")
+        .arg("http.connectTimeout=15")
+        .arg("-c")
+        .arg("http.lowSpeedLimit=1024")
+        .arg("-c")
+        .arg("http.lowSpeedTime=30");
     command
 }
 
@@ -302,6 +308,8 @@ fn read_source(source: &str) -> Result<PluginSource, String> {
             .arg("--quiet")
             .arg("--depth")
             .arg("1")
+            .arg("--filter=blob:none")
+            .arg("--single-branch")
             .arg("--no-checkout")
             .arg("--no-recurse-submodules");
         if let Some(reference) = &reference {

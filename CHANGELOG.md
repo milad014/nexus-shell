@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Execute redirection-only commands and assignment-prefixed pipeline builtins correctly.
+- Add regression coverage for empty output files, failed redirects, and pipeline assignment prefixes.
+
 ## 0.5.0
 
 - Support redirections for standalone builtins and shell functions while preserving parent-shell state.

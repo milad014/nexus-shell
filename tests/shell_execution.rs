@@ -1104,3 +1104,33 @@ fn standalone_builtin_redirection_restores_descriptors() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn redirect_only_commands_create_files_and_report_errors() {
+    let dir = temp_dir("redirect-only");
+    let output = mx(&["-c", "> empty"], Some(&dir));
+    assert!(output.status.success());
+    assert_eq!(fs::read_to_string(dir.join("empty")).unwrap(), "");
+    let output = mx(
+        &["-c", r#"VALUE=ok > assigned; printf '%s' "$VALUE""#],
+        Some(&dir),
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"ok");
+    assert!(dir.join("assigned").exists());
+    let output = mx(&["-c", "> missing/path"], Some(&dir));
+    assert!(!output.status.success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn assignment_prefixed_builtins_run_as_pipeline_stages() {
+    let dir = temp_dir("pipeline-assignment-builtin");
+    let output = mx(&["-c", "MILI_TEST=value pwd | cat"], Some(&dir));
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        dir.to_string_lossy()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

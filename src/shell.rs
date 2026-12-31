@@ -1397,6 +1397,19 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             .collect::<Vec<_>>();
         let command_words = &words[assignments.len()..];
         if command_words.is_empty() {
+            if !pipeline.commands[0].redirects.is_empty() {
+                let _guard = match BuiltinRedirections::new() {
+                    Ok(guard) => guard,
+                    Err(error) => {
+                        eprintln!("mx: redirection: {error}");
+                        return 1;
+                    }
+                };
+                if let Err(error) = BuiltinRedirections::apply(&pipeline.commands[0].redirects) {
+                    eprintln!("mx: redirection: {error}");
+                    return 1;
+                }
+            }
             for (key, value) in assignments {
                 // SAFETY: the command executor is single-threaded.
                 unsafe {
@@ -1461,8 +1474,10 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
         let pipeline_builtin = command_count > 1
             && parsed
                 .words
-                .first()
-                .is_some_and(|word| is_builtin_name(&word.literal()));
+                .iter()
+                .map(|word| word.literal())
+                .find(|word| split_assignment(word).is_none())
+                .is_some_and(|word| is_builtin_name(&word));
         let mut command;
         if pipeline_builtin {
             let executable = env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("mx"));

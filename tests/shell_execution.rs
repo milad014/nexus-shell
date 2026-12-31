@@ -168,6 +168,28 @@ fn shell_function_return_and_shift_work_in_cli_mode() {
 }
 
 #[test]
+fn executes_literal_here_documents_and_continues_after_the_delimiter() {
+    let directory = temp_dir("here-document");
+    let file = directory.join("body.txt");
+    let command = format!(
+        "cat <<'EOF' > {}\nfirst line\nsecond line\nEOF\nprintf done >> {}",
+        file.display(),
+        file.display()
+    );
+    let output = mx(&["-c", &command], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "first line\nsecond line\ndone"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn executes_case_patterns_from_command_line() {
     let output = mx(
         &[

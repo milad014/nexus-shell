@@ -972,10 +972,15 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             command.stdout(Stdio::piped());
         }
 
+        let mut here_doc_body: Option<String> = None;
         for redirect in &parsed.redirects {
             let target = expand_word(&redirect.target);
             let opened = match redirect.kind {
                 language::RedirectionKind::Stdin => File::open(&target).map(Stdio::from),
+                language::RedirectionKind::HereDoc => {
+                    here_doc_body = redirect.here_doc_body.clone();
+                    Ok(Stdio::piped())
+                }
                 language::RedirectionKind::Stdout => open_output(&target, false).map(Stdio::from),
                 language::RedirectionKind::StdoutAppend => {
                     open_output(&target, true).map(Stdio::from)
@@ -984,7 +989,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             };
             match opened {
                 Ok(stream) => match redirect.kind {
-                    language::RedirectionKind::Stdin => {
+                    language::RedirectionKind::Stdin | language::RedirectionKind::HereDoc => {
                         command.stdin(stream);
                     }
                     language::RedirectionKind::Stdout | language::RedirectionKind::StdoutAppend => {
@@ -1023,6 +1028,11 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
 
         match command.spawn() {
             Ok(mut child) => {
+                if let Some(body) = here_doc_body
+                    && let Some(mut stdin) = child.stdin.take()
+                {
+                    let _ = stdin.write_all(body.as_bytes());
+                }
                 if process_group.as_raw() == 0 {
                     process_group = Pid::from_raw(child.id() as i32);
                 } else {
@@ -1613,6 +1623,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "second:2");
         let _ = std::fs::remove_file(path);
         assert_eq!(run_command_code("return 3"), 2);
+    }
+
+    #[test]
+    fn here_document_feeds_literal_body_to_command_stdin() {
+        let path = std::env::temp_dir().join(format!("mili-heredoc-{}.txt", std::process::id()));
+        let script = format!(
+            "cat <<EOF > {}\nhello\nworld\nEOF\nprintf done >> {}",
+            path.display(),
+            path.display()
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "hello\nworld\ndone"
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

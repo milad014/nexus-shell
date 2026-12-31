@@ -55,6 +55,8 @@ pub enum TokenKind {
     LeftBrace,
     RightBrace,
     Ampersand,
+    HereDoc,
+    HereDocBody(String),
     RedirectIn,
     RedirectOut,
     RedirectAppend,
@@ -153,22 +155,65 @@ fn backtick_substitution_end(chars: &[(usize, char)], start: usize) -> Result<us
 pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
     let chars: Vec<(usize, char)> = input.char_indices().collect();
     let mut tokens = Vec::new();
+    let mut pending_heredocs: Vec<String> = Vec::new();
+    let mut awaiting_heredoc_delimiter = false;
     let mut i = 0;
 
     while i < chars.len() {
         let (offset, ch) = chars[i];
         if ch == '\n' {
-            let needs_separator = matches!(
-                tokens.last().map(|token: &Token| &token.kind),
-                Some(TokenKind::Word(_))
-            );
-            if needs_separator {
+            i += 1;
+            if !pending_heredocs.is_empty() {
+                for delimiter in std::mem::take(&mut pending_heredocs) {
+                    let mut body = String::new();
+                    let mut found = false;
+                    while i < chars.len() {
+                        let line_start = i;
+                        while i < chars.len() && chars[i].1 != '\n' {
+                            i += 1;
+                        }
+                        let line: String = chars[line_start..i].iter().map(|(_, ch)| *ch).collect();
+                        let normalized = line.strip_suffix('\r').unwrap_or(&line);
+                        if normalized == delimiter {
+                            found = true;
+                            if i < chars.len() {
+                                i += 1;
+                            }
+                            break;
+                        }
+                        body.push_str(&line);
+                        if i < chars.len() {
+                            body.push('\n');
+                            i += 1;
+                        }
+                    }
+                    if !found {
+                        return Err(syntax_error(
+                            format!("unterminated here-document: expected {delimiter}"),
+                            offset,
+                        ));
+                    }
+                    tokens.push(Token {
+                        kind: TokenKind::HereDocBody(body),
+                        offset,
+                    });
+                }
                 tokens.push(Token {
                     kind: TokenKind::Semicolon,
                     offset,
                 });
+            } else {
+                let needs_separator = matches!(
+                    tokens.last().map(|token: &Token| &token.kind),
+                    Some(TokenKind::Word(_))
+                );
+                if needs_separator {
+                    tokens.push(Token {
+                        kind: TokenKind::Semicolon,
+                        offset,
+                    });
+                }
             }
-            i += 1;
             continue;
         }
         if ch.is_whitespace() {
@@ -229,6 +274,11 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
             '}' => {
                 i += 1;
                 Some(TokenKind::RightBrace)
+            }
+            '<' if chars.get(i + 1).is_some_and(|(_, c)| *c == '<') => {
+                i += 2;
+                awaiting_heredoc_delimiter = true;
+                Some(TokenKind::HereDoc)
             }
             '<' => {
                 i += 1;
@@ -372,6 +422,10 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
             }
         }
         if consumed {
+            if awaiting_heredoc_delimiter {
+                pending_heredocs.push(word.literal());
+                awaiting_heredoc_delimiter = false;
+            }
             tokens.push(Token {
                 kind: TokenKind::Word(word),
                 offset,
@@ -394,11 +448,13 @@ pub struct Command {
 pub struct Redirection {
     pub kind: RedirectionKind,
     pub target: Word,
+    pub here_doc_body: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedirectionKind {
     Stdin,
+    HereDoc,
     Stdout,
     StdoutAppend,
     Stderr,
@@ -882,6 +938,37 @@ impl Parser<'_> {
                         words.push(word);
                     }
                 }
+                Some(TokenKind::HereDoc) => {
+                    let token = self.take().expect("peeked token exists");
+                    let Some(Token {
+                        kind: TokenKind::Word(target),
+                        ..
+                    }) = self.take()
+                    else {
+                        return Err(syntax_error(
+                            "expected a delimiter after here-document operator",
+                            token.offset,
+                        ));
+                    };
+                    redirects.push(Redirection {
+                        kind: RedirectionKind::HereDoc,
+                        target,
+                        here_doc_body: None,
+                    });
+                }
+                Some(TokenKind::HereDocBody(_)) => {
+                    let token = self.take().expect("peeked token exists");
+                    let Some(redirect) = redirects.iter_mut().find(|redirect| {
+                        redirect.kind == RedirectionKind::HereDoc
+                            && redirect.here_doc_body.is_none()
+                    }) else {
+                        return Err(syntax_error("unexpected here-document body", token.offset));
+                    };
+                    let TokenKind::HereDocBody(body) = token.kind else {
+                        unreachable!()
+                    };
+                    redirect.here_doc_body = Some(body);
+                }
                 Some(TokenKind::RedirectIn)
                 | Some(TokenKind::RedirectOut)
                 | Some(TokenKind::RedirectAppend)
@@ -904,7 +991,11 @@ impl Parser<'_> {
                             token.offset,
                         ));
                     };
-                    redirects.push(Redirection { kind, target });
+                    redirects.push(Redirection {
+                        kind,
+                        target,
+                        here_doc_body: None,
+                    });
                 }
                 _ => break,
             }
@@ -1064,6 +1155,18 @@ mod tests {
                 .message
                 .contains("escape")
         );
+    }
+
+    #[test]
+    fn lexer_and_parser_capture_here_document_bodies() {
+        let script = parse("cat <<EOF\nhello\nworld\nEOF\n").unwrap();
+        let CommandNode::AndOr(command) = &script.items[0].command else {
+            panic!("expected command");
+        };
+        let redirect = &command.first.commands[0].redirects[0];
+        assert_eq!(redirect.kind, RedirectionKind::HereDoc);
+        assert_eq!(redirect.here_doc_body.as_deref(), Some("hello\nworld\n"));
+        assert!(parse("cat <<EOF\nmissing terminator\n").is_err());
     }
 
     #[test]

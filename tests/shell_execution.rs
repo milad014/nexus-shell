@@ -1369,3 +1369,20 @@ fn command_bypasses_functions_and_builtin_invokes_builtin_directly() {
     let output = mx(&["-c", "builtin mx_not_a_builtin"], None);
     assert_eq!(output.status.code(), Some(1));
 }
+
+#[test]
+fn umask_builtin_reads_sets_and_formats_permissions() {
+    let output = mx(&["-c", "umask 077; umask; umask -S"], None);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("0077\n"), "{stdout}");
+    assert!(stdout.contains("u=rwx,g=,o="), "{stdout}");
+
+    let output = mx(&["-c", "umask 888"], None);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid octal"));
+
+    let output = mx(&["-c", "umask 027; umask -p"], None);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("umask 0027"));
+}

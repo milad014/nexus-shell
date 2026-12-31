@@ -1,5 +1,6 @@
 use crate::plugins;
 use nix::sys::signal::{self, Signal, kill as send_signal};
+use nix::sys::stat::{Mode, umask};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpgrp, setpgid, tcgetpgrp, tcsetpgrp};
 use rustyline::completion::{Completer, Pair};
@@ -263,6 +264,7 @@ fn is_builtin_name(name: &str) -> bool {
             | "kill"
             | "command"
             | "builtin"
+            | "umask"
             | "help"
             | "exit"
             | "quit"
@@ -555,11 +557,72 @@ fn builtin(args: &[String]) -> Option<i32> {
         "help" => {
             println!("MILI Shell {VERSION} — experimental preview");
             println!(
-                "Builtins: cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, exit"
+                "Builtins: cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, set, type, kill, command, builtin, umask, break, continue, return, shift, help, exit"
             );
             println!("Operators: |, &&, ||, ;, &, <, >, >>, 2>");
             println!("Options: set -o pipefail (or set +o pipefail)");
             println!("Expansion: $NAME, ${{NAME}}, $?, $$, and leading ~.");
+            Some(0)
+        }
+        "umask" => {
+            let mut symbolic = false;
+            let mut portable = false;
+            let mut mode = None;
+            for argument in &args[1..] {
+                match argument.as_str() {
+                    "-S" => symbolic = true,
+                    "-p" => portable = true,
+                    _ if argument.starts_with('-') || mode.is_some() => {
+                        eprintln!("mx: umask: invalid option or too many arguments: {argument}");
+                        return Some(2);
+                    }
+                    _ => mode = Some(argument.as_str()),
+                }
+            }
+            if let Some(value) = mode {
+                if value.is_empty()
+                    || value.len() > 4
+                    || !value.bytes().all(|byte| (b'0'..=b'7').contains(&byte))
+                {
+                    eprintln!("mx: umask: invalid octal mode");
+                    return Some(2);
+                }
+                let Ok(bits) = u32::from_str_radix(value, 8) else {
+                    eprintln!("mx: umask: invalid octal mode");
+                    return Some(2);
+                };
+                if bits > 0o777 {
+                    eprintln!("mx: umask: mode must be between 000 and 777");
+                    return Some(2);
+                }
+                umask(Mode::from_bits_truncate(bits));
+                return Some(0);
+            }
+            let current = umask(Mode::empty());
+            let _ = umask(current);
+            let mask = current.bits() & 0o777;
+            if symbolic {
+                let allowed = (!mask) & 0o777;
+                let permission = |shift: u32| {
+                    let bits = (allowed >> shift) & 0o7;
+                    format!(
+                        "{}{}{}",
+                        if bits & 4 != 0 { "r" } else { "" },
+                        if bits & 2 != 0 { "w" } else { "" },
+                        if bits & 1 != 0 { "x" } else { "" }
+                    )
+                };
+                println!(
+                    "u={},g={},o={}",
+                    permission(6),
+                    permission(3),
+                    permission(0)
+                );
+            } else if portable {
+                println!("umask {mask:04o}");
+            } else {
+                println!("{mask:04o}");
+            }
             Some(0)
         }
         "pwd" => {

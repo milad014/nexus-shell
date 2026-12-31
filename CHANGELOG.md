@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2
+
+- Add the umask builtin with octal read/set support and symbolic permission output.
+- Support umask -p for reusable command output and reject invalid modes.
+- Refresh builtin help output to include the new shell controls.
+- Add integration coverage for umask state, formatting, and validation.
+
+
 ## 0.9.1
 
 - Add command to bypass shell functions and builtins when executing external commands.

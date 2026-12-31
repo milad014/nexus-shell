@@ -248,6 +248,23 @@ fn executes_shell_functions_with_positional_arguments() {
 }
 
 #[test]
+fn expands_integer_arithmetic_expressions() {
+    let output = mx(
+        &[
+            "-c",
+            "export MILI_ARITHMETIC_VALUE=9; printf '%s:%s' $((2 + 3 * 4)) $((MILI_ARITHMETIC_VALUE / 3))",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "14:3");
+}
+
+#[test]
 fn performs_variable_expansion_field_splitting_and_command_substitution() {
     let output = mx(
         &[

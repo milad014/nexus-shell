@@ -680,6 +680,140 @@ fn matching_command_substitution(chars: &[char], start: usize) -> Option<usize> 
     None
 }
 
+struct ArithmeticParser<'a> {
+    chars: Vec<char>,
+    cursor: usize,
+    _source: std::marker::PhantomData<&'a str>,
+}
+
+impl ArithmeticParser<'_> {
+    fn new(source: &str) -> ArithmeticParser<'_> {
+        ArithmeticParser {
+            chars: source.chars().collect(),
+            cursor: 0,
+            _source: std::marker::PhantomData,
+        }
+    }
+
+    fn whitespace(&mut self) {
+        while self
+            .chars
+            .get(self.cursor)
+            .is_some_and(|ch| ch.is_whitespace())
+        {
+            self.cursor += 1;
+        }
+    }
+
+    fn consume(&mut self, expected: char) -> bool {
+        self.whitespace();
+        if self.chars.get(self.cursor) == Some(&expected) {
+            self.cursor += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expression(&mut self) -> Option<i64> {
+        self.additive()
+    }
+
+    fn additive(&mut self) -> Option<i64> {
+        let mut value = self.multiplicative()?;
+        loop {
+            if self.consume('+') {
+                value = value.checked_add(self.multiplicative()?)?;
+            } else if self.consume('-') {
+                value = value.checked_sub(self.multiplicative()?)?;
+            } else {
+                return Some(value);
+            }
+        }
+    }
+
+    fn multiplicative(&mut self) -> Option<i64> {
+        let mut value = self.unary()?;
+        loop {
+            if self.consume('*') {
+                value = value.checked_mul(self.unary()?)?;
+            } else if self.consume('/') {
+                value = value.checked_div(self.unary()?)?;
+            } else if self.consume('%') {
+                value = value.checked_rem(self.unary()?)?;
+            } else {
+                return Some(value);
+            }
+        }
+    }
+
+    fn unary(&mut self) -> Option<i64> {
+        if self.consume('+') {
+            self.unary()
+        } else if self.consume('-') {
+            self.unary()?.checked_neg()
+        } else {
+            self.primary()
+        }
+    }
+
+    fn primary(&mut self) -> Option<i64> {
+        self.whitespace();
+        if self.consume('(') {
+            let value = self.expression()?;
+            if !self.consume(')') {
+                return None;
+            }
+            return Some(value);
+        }
+        let start = self.cursor;
+        while self
+            .chars
+            .get(self.cursor)
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        {
+            self.cursor += 1;
+        }
+        if start == self.cursor {
+            return None;
+        }
+        let name: String = self.chars[start..self.cursor].iter().collect();
+        if name.chars().all(|ch| ch.is_ascii_digit()) {
+            return name.parse().ok();
+        }
+        if !name.chars().enumerate().all(|(index, ch)| {
+            ch == '_' || ch.is_ascii_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+        }) {
+            return None;
+        }
+        env::var(&name).ok()?.parse().ok()
+    }
+}
+
+fn matching_arithmetic_expansion(chars: &[char], start: usize) -> Option<(usize, i64)> {
+    let mut depth = 0usize;
+    let mut index = start + 3;
+    while index + 1 < chars.len() {
+        match chars[index] {
+            '(' => depth += 1,
+            ')' if depth == 0 && chars[index + 1] == ')' => {
+                let expression: String = chars[start + 3..index].iter().collect();
+                let mut parser = ArithmeticParser::new(&expression);
+                let value = parser.expression()?;
+                parser.whitespace();
+                if parser.cursor != parser.chars.len() {
+                    return None;
+                }
+                return Some((index + 2, value));
+            }
+            ')' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
 fn expand_text(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut result = String::new();
@@ -696,6 +830,14 @@ fn expand_text(text: &str) -> String {
             }
             result.push(chars[index]);
             index += 1;
+            continue;
+        }
+        if chars.get(index + 1) == Some(&'(')
+            && chars.get(index + 2) == Some(&'(')
+            && let Some((end, value)) = matching_arithmetic_expansion(&chars, index)
+        {
+            result.push_str(&value.to_string());
+            index = end;
             continue;
         }
         if chars.get(index + 1) == Some(&'(')
@@ -1732,6 +1874,19 @@ mod tests {
     #[test]
     fn shell_parser_rejects_unclosed_quotes() {
         assert!(language::parse("echo 'unfinished").is_err());
+    }
+
+    #[test]
+    fn arithmetic_expansion_obeys_precedence_and_reads_integer_variables() {
+        unsafe {
+            env::set_var("MILI_ARITHMETIC_VALUE", "8");
+        }
+        assert_eq!(expand_text("$((1 + 2 * 3))"), "7");
+        assert_eq!(expand_text("$(( (MILI_ARITHMETIC_VALUE - 2) / 3 ))"), "2");
+        assert_eq!(expand_text("$((-5 + +2))"), "-3");
+        unsafe {
+            env::remove_var("MILI_ARITHMETIC_VALUE");
+        }
     }
 
     #[test]

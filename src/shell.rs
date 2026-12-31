@@ -1014,6 +1014,23 @@ fn execute_if_clause(clause: &language::IfClause) -> i32 {
     }
 }
 
+fn execute_for_clause(clause: &language::ForClause) -> i32 {
+    let values = clause
+        .words
+        .iter()
+        .flat_map(expand_word_fields)
+        .collect::<Vec<_>>();
+    let mut status = 0;
+    for value in values {
+        // SAFETY: the shell executor mutates its process environment on one thread.
+        unsafe {
+            env::set_var(&clause.variable, value);
+        }
+        status = execute_script(&clause.body);
+    }
+    status
+}
+
 fn execute_script(script: &language::Script) -> i32 {
     let mut status = 0;
     for item in &script.items {
@@ -1030,6 +1047,13 @@ fn execute_script(script: &language::Script) -> i32 {
                     spawn_background_list(item)
                 } else {
                     execute_if_clause(clause)
+                }
+            }
+            language::CommandNode::For(clause) => {
+                if item.background {
+                    spawn_background_list(item)
+                } else {
+                    execute_for_clause(clause)
                 }
             }
         };
@@ -1352,6 +1376,19 @@ mod tests {
         );
         assert_eq!(run_command_code(&script), 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "selected");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn for_loop_expands_words_and_runs_body_for_each_value() {
+        let path = std::env::temp_dir().join(format!("mili-for-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "for item in alpha beta; do printf '%s,' \"$item\" >> {path}; done",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha,beta,");
         let _ = std::fs::remove_file(path);
     }
 

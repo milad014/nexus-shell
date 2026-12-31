@@ -22,6 +22,7 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Newline and semicolon command separators.
 - Pipelines with |.
 - Conditional execution with && and ||.\n- if/then/elif/else/fi compound conditionals, including nested and multiline blocks.
+- for loops with an explicit word list: for item in alpha beta; do ...; done.
 - Background commands with &.
 - Input, output, append, and stderr redirections: <, >, >>, 2>.
 - Pipeline negation with a standalone !, for example ! grep -q needle file.
@@ -43,7 +44,7 @@ Foreground pipelines run in their own process groups. MILI temporarily transfers
 
 ## Current shell-language limitations
 
-MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include for/while/case loops, shell functions, arrays, subshell groups, here-documents, process substitution, arithmetic expansion, parameter modifiers with default values, and file-descriptor duplication such as 2>&1. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
+MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include while/case loops, shell functions, arrays, subshell groups, here-documents, process substitution, arithmetic expansion, parameter modifiers with default values, and file-descriptor duplication such as 2>&1. for loops currently require an explicit in word list; positional parameters, break, and continue are not implemented. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
 
 MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
 
@@ -158,7 +159,7 @@ Completed:
 - Automated coverage for login argv[0], profile environment import, loginrc ordering, and non-TTY guards.
 
 Still required:
-1. Broader POSIX/Bash compatibility, especially for/while/case loops, functions, here-documents, descriptor duplication, and allowing compound commands in pipelines and conditional lists.
+1. Broader POSIX/Bash compatibility, especially while/case loops, functions, here-documents, descriptor duplication, and allowing compound commands in pipelines and conditional lists.
 2. A security audit for expansion, command substitution, file redirections, and script execution.
 3. Real SSH login and remote-command tests, plus compatibility checks for system tools that invoke the user's shell.
 4. Signal and terminal restoration tests for crashes, forced termination, and abnormal child-process exits.

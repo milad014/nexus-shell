@@ -399,6 +399,7 @@ pub struct AndOr {
 pub enum CommandNode {
     AndOr(AndOr),
     If(IfClause),
+    For(ForClause),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,6 +408,13 @@ pub struct IfClause {
     pub then_body: Script,
     pub else_body: Option<Script>,
     pub else_if: Option<Box<IfClause>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForClause {
+    pub variable: String,
+    pub words: Vec<Word>,
+    pub body: Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -492,6 +500,8 @@ impl Parser<'_> {
             let start_offset = self.tokens[self.cursor].offset;
             let command = if self.is_keyword("if") {
                 CommandNode::If(self.parse_if_clause()?)
+            } else if self.is_keyword("for") {
+                CommandNode::For(self.parse_for_clause()?)
             } else {
                 CommandNode::AndOr(self.parse_and_or()?)
             };
@@ -525,6 +535,66 @@ impl Parser<'_> {
             });
         }
         Ok(script)
+    }
+
+    fn parse_for_clause(&mut self) -> Result<ForClause, SyntaxError> {
+        self.expect_keyword("for")?;
+        self.skip_separators();
+
+        let Some(Token {
+            kind: TokenKind::Word(variable_word),
+            offset,
+        }) = self.take()
+        else {
+            return Err(self.error_here("expected a variable name after 'for'"));
+        };
+        let variable = variable_word.literal();
+        if variable_word.parts.len() != 1
+            || variable_word.parts[0].quote != QuoteMode::Unquoted
+            || variable.is_empty()
+            || !variable.chars().enumerate().all(|(index, ch)| {
+                ch == '_' || ch.is_ascii_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+            })
+        {
+            return Err(syntax_error("invalid for-loop variable name", offset));
+        }
+
+        self.skip_separators();
+        if !self.is_keyword("in") {
+            return Err(self.error_here("expected 'in' and an explicit word list in for loop"));
+        }
+        self.take();
+
+        let mut words = Vec::new();
+        while !matches!(self.peek(), Some(TokenKind::Semicolon)) && self.peek().is_some() {
+            match self.take() {
+                Some(Token {
+                    kind: TokenKind::Word(word),
+                    ..
+                }) => words.push(word),
+                Some(token) => {
+                    return Err(syntax_error(
+                        "expected words before 'do' in for loop",
+                        token.offset,
+                    ));
+                }
+                None => break,
+            }
+        }
+        if !matches!(self.peek(), Some(TokenKind::Semicolon)) {
+            return Err(self.error_here("expected ';' or newline before 'do'"));
+        }
+        self.skip_separators();
+        self.expect_keyword("do")?;
+        self.skip_separators();
+        let body = self.parse_script_until(&["done"])?;
+        self.expect_keyword("done")?;
+
+        Ok(ForClause {
+            variable,
+            words,
+            body,
+        })
     }
 
     fn parse_if_clause(&mut self) -> Result<IfClause, SyntaxError> {
@@ -872,6 +942,28 @@ mod tests {
 
         let quoted = parse("echo 'if'").unwrap();
         assert!(matches!(quoted.items[0].command, CommandNode::AndOr(_)));
+    }
+
+    #[test]
+    fn parser_builds_for_loop_with_explicit_word_list_and_nested_body() {
+        let script =
+            parse("for item in alpha beta; do if true; then echo $item; fi; done").unwrap();
+        let CommandNode::For(clause) = &script.items[0].command else {
+            panic!("expected a for clause");
+        };
+        assert_eq!(clause.variable, "item");
+        assert_eq!(
+            clause.words.iter().map(Word::literal).collect::<Vec<_>>(),
+            ["alpha", "beta"]
+        );
+        assert!(matches!(clause.body.items[0].command, CommandNode::If(_)));
+    }
+
+    #[test]
+    fn parser_rejects_invalid_for_loop_headers() {
+        assert!(parse("for 2item in a; do echo ok; done").is_err());
+        assert!(parse("for item a b; do echo ok; done").is_err());
+        assert!(parse("for item in a; do echo ok").is_err());
     }
 
     #[test]

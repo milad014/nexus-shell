@@ -1249,3 +1249,37 @@ fn wait_job_spec_preserves_exit_status_after_jobs_reaps_child() {
         output
     );
 }
+
+#[test]
+fn pipefail_option_uses_rightmost_nonzero_pipeline_status() {
+    let output = mx(&["-c", "false | true; printf '%s' $?"], None);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0");
+
+    let output = mx(
+        &["-c", "set -o pipefail; false | true; printf '%s' $?"],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1");
+
+    let output = mx(
+        &[
+            "-c",
+            "set -o pipefail; sh -c 'exit 3' | sh -c 'exit 7' | true; printf '%s' $?",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7");
+
+    let output = mx(
+        &[
+            "-c",
+            "set -o pipefail; set +o pipefail; false | true; printf '%s' $?",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0");
+}

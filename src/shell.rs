@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{
     Mutex, OnceLock,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 pub(crate) mod language;
@@ -258,6 +258,7 @@ fn is_builtin_name(name: &str) -> bool {
             | "continue"
             | "return"
             | "shift"
+            | "set"
             | "help"
             | "exit"
             | "quit"
@@ -268,6 +269,35 @@ fn builtin(args: &[String]) -> Option<i32> {
     let command = args.first()?.as_str();
     match command {
         "exit" | "quit" => Some(0),
+        "set" => match args.get(1..).unwrap_or_default() {
+            [option, value] if option == "-o" && value == "pipefail" => {
+                PIPEFAIL.store(true, Ordering::Relaxed);
+                Some(0)
+            }
+            [option, value] if option == "+o" && value == "pipefail" => {
+                PIPEFAIL.store(false, Ordering::Relaxed);
+                Some(0)
+            }
+            [option] if option == "-o" => {
+                println!(
+                    "pipefail {}",
+                    if PIPEFAIL.load(Ordering::Relaxed) {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                );
+                Some(0)
+            }
+            [option] if option == "+o" => {
+                println!("set +o pipefail");
+                Some(0)
+            }
+            _ => {
+                eprintln!("mx: set: supported options: -o pipefail, +o pipefail");
+                Some(2)
+            }
+        },
         "break" | "continue" => {
             let is_break = args[0] == "break";
             if args.len() > 2 || !in_loop() {
@@ -354,6 +384,7 @@ fn builtin(args: &[String]) -> Option<i32> {
                 "Builtins: cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, break, continue, return, shift, help, exit"
             );
             println!("Operators: |, &&, ||, ;, &, <, >, >>, 2>");
+            println!("Options: set -o pipefail (or set +o pipefail)");
             println!("Expansion: $NAME, ${{NAME}}, $?, $$, and leading ~.");
             Some(0)
         }
@@ -560,6 +591,7 @@ fn builtin(args: &[String]) -> Option<i32> {
 static LAST_STATUS: OnceLock<Mutex<i32>> = OnceLock::new();
 static JOBS: OnceLock<Mutex<Vec<Job>>> = OnceLock::new();
 static NEXT_JOB_ID: AtomicU32 = AtomicU32::new(1);
+static PIPEFAIL: AtomicBool = AtomicBool::new(false);
 
 struct Job {
     id: u32,
@@ -619,21 +651,35 @@ fn with_tty_foreground<T>(pgid: Pid, action: impl FnOnce() -> T) -> T {
 
 fn wait_foreground(pgid: Pid, pids: &mut Vec<Pid>) -> (i32, bool) {
     let last_pid = pids.last().copied();
+    let ordered_pids = pids.clone();
+    let mut statuses = HashMap::new();
     let mut status = 0;
     loop {
         if pids.is_empty() {
+            if PIPEFAIL.load(Ordering::Relaxed) {
+                status = ordered_pids
+                    .iter()
+                    .rev()
+                    .filter_map(|pid| statuses.get(pid))
+                    .copied()
+                    .find(|code| *code != 0)
+                    .unwrap_or(status);
+            }
             return (status, false);
         }
         match waitpid(Pid::from_raw(-pgid.as_raw()), Some(WaitPidFlag::WUNTRACED)) {
             Ok(WaitStatus::Exited(pid, code)) => {
+                statuses.insert(pid, code);
                 if Some(pid) == last_pid {
                     status = code;
                 }
                 pids.retain(|item| *item != pid);
             }
             Ok(WaitStatus::Signaled(pid, signal, _)) => {
+                let code = 128 + signal as i32;
+                statuses.insert(pid, code);
                 if Some(pid) == last_pid {
-                    status = 128 + signal as i32;
+                    status = code;
                 }
                 pids.retain(|item| *item != pid);
             }
@@ -641,7 +687,18 @@ fn wait_foreground(pgid: Pid, pids: &mut Vec<Pid>) -> (i32, bool) {
             Ok(WaitStatus::Continued(_)) => {}
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
-            Err(nix::errno::Errno::ECHILD) => return (status, false),
+            Err(nix::errno::Errno::ECHILD) => {
+                if PIPEFAIL.load(Ordering::Relaxed) {
+                    status = ordered_pids
+                        .iter()
+                        .rev()
+                        .filter_map(|pid| statuses.get(pid))
+                        .copied()
+                        .find(|code| *code != 0)
+                        .unwrap_or(status);
+                }
+                return (status, false);
+            }
             Err(error) => {
                 eprintln!("mx: wait: {error}");
                 return (1, false);

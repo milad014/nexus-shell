@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.6
+
+- Add the set -o pipefail shell option and its set +o pipefail counterpart.
+- Select the rightmost non-zero pipeline stage status when pipefail is enabled.
+- Add integration coverage for default, enabled, disabled, and multiple-failure pipeline status.
+
+
 ## 0.6.5
 
 - Preserve completed background job exit statuses so wait can retrieve them after jobs.

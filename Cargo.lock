@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "mili"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "crossterm",
  "glob",

@@ -495,8 +495,18 @@ pub enum RedirectionKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pipeline {
+    /// Compatibility view for simple-command consumers. Compound stages are
+    /// represented by empty placeholders; new execution code must use `stages`.
     pub commands: Vec<Command>,
+    /// Ordered, typed pipeline stages. This is the canonical pipeline AST.
+    pub stages: Vec<PipelineStage>,
     pub negated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelineStage {
+    Simple(Command),
+    Compound(CommandNode),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -689,6 +699,36 @@ impl Parser<'_> {
                 CommandNode::Group(self.parse_group_clause()?)
             } else {
                 CommandNode::AndOr(self.parse_and_or()?)
+            };
+            let command = match command {
+                CommandNode::If(clause) if matches!(self.peek(), Some(TokenKind::Pipe)) => {
+                    CommandNode::AndOr(self.parse_and_or_from_compound(CommandNode::If(clause))?)
+                }
+                CommandNode::For(clause) if matches!(self.peek(), Some(TokenKind::Pipe)) => {
+                    CommandNode::AndOr(self.parse_and_or_from_compound(CommandNode::For(clause))?)
+                }
+                CommandNode::While(clause) if matches!(self.peek(), Some(TokenKind::Pipe)) => {
+                    CommandNode::AndOr(self.parse_and_or_from_compound(CommandNode::While(clause))?)
+                }
+                CommandNode::Case(clause) if matches!(self.peek(), Some(TokenKind::Pipe)) => {
+                    CommandNode::AndOr(self.parse_and_or_from_compound(CommandNode::Case(clause))?)
+                }
+                CommandNode::Subshell(clause) if matches!(self.peek(), Some(TokenKind::Pipe)) => {
+                    CommandNode::AndOr(
+                        self.parse_and_or_from_compound(CommandNode::Subshell(clause))?,
+                    )
+                }
+                CommandNode::Group(group) if matches!(self.peek(), Some(TokenKind::Pipe)) => {
+                    CommandNode::AndOr(self.parse_and_or_from_compound(CommandNode::Group(group))?)
+                }
+                CommandNode::FunctionDefinition(function)
+                    if matches!(self.peek(), Some(TokenKind::Pipe)) =>
+                {
+                    CommandNode::AndOr(
+                        self.parse_and_or_from_compound(CommandNode::FunctionDefinition(function))?,
+                    )
+                }
+                other => other,
             };
             let end_offset = self
                 .tokens
@@ -1007,6 +1047,15 @@ impl Parser<'_> {
 
     fn parse_and_or(&mut self) -> Result<AndOr, SyntaxError> {
         let first = self.parse_pipeline()?;
+        self.parse_and_or_tail(first)
+    }
+
+    fn parse_and_or_from_compound(&mut self, node: CommandNode) -> Result<AndOr, SyntaxError> {
+        let first = self.parse_pipeline_from_stage(PipelineStage::Compound(node), false)?;
+        self.parse_and_or_tail(first)
+    }
+
+    fn parse_and_or_tail(&mut self, first: Pipeline) -> Result<AndOr, SyntaxError> {
         let mut rest = Vec::new();
         loop {
             let operator = match self.peek() {
@@ -1025,12 +1074,65 @@ impl Parser<'_> {
         if negated {
             self.take();
         }
-        let mut commands = vec![self.parse_command()?];
+        let first = self.parse_pipeline_stage()?;
+        self.parse_pipeline_from_stage(first, negated)
+    }
+
+    fn parse_pipeline_from_stage(
+        &mut self,
+        first: PipelineStage,
+        negated: bool,
+    ) -> Result<Pipeline, SyntaxError> {
+        let mut stages = vec![first];
         while matches!(self.peek(), Some(TokenKind::Pipe)) {
             self.take();
-            commands.push(self.parse_command()?);
+            stages.push(self.parse_pipeline_stage()?);
         }
-        Ok(Pipeline { commands, negated })
+        // Keep the legacy simple-command view available to existing helpers
+        // while migrating the executor to the typed stage representation.
+        let commands = stages
+            .iter()
+            .map(|stage| match stage {
+                PipelineStage::Simple(command) => command.clone(),
+                PipelineStage::Compound(node) => Command {
+                    words: Vec::new(),
+                    redirects: Vec::new(),
+                    source: format!("{node:?}"),
+                },
+            })
+            .collect();
+        Ok(Pipeline {
+            commands,
+            stages,
+            negated,
+        })
+    }
+
+    fn parse_pipeline_stage(&mut self) -> Result<PipelineStage, SyntaxError> {
+        let compound = if self.is_keyword("if") {
+            Some(CommandNode::If(self.parse_if_clause()?))
+        } else if self.is_keyword("for") {
+            Some(CommandNode::For(self.parse_for_clause()?))
+        } else if self.is_keyword("while") || self.is_keyword("until") {
+            Some(CommandNode::While(self.parse_while_clause()?))
+        } else if self.is_keyword("case") {
+            Some(CommandNode::Case(self.parse_case_clause()?))
+        } else if self.is_function_definition() {
+            Some(CommandNode::FunctionDefinition(
+                self.parse_function_definition()?,
+            ))
+        } else if matches!(self.peek(), Some(TokenKind::LeftParen)) {
+            Some(CommandNode::Subshell(self.parse_subshell_clause()?))
+        } else if matches!(self.peek(), Some(TokenKind::LeftBrace)) {
+            Some(CommandNode::Group(self.parse_group_clause()?))
+        } else {
+            None
+        };
+        if let Some(node) = compound {
+            Ok(PipelineStage::Compound(node))
+        } else {
+            Ok(PipelineStage::Simple(self.parse_command()?))
+        }
     }
 
     fn parse_command(&mut self) -> Result<Command, SyntaxError> {
@@ -1344,6 +1446,36 @@ mod tests {
         assert_eq!(pipeline.commands[1].words[0].literal(), "grep");
         assert_eq!(pipeline.commands[1].words[1].literal(), "hello");
         assert_eq!(pipeline.commands[1].redirects[0].target.literal(), "output");
+    }
+
+    #[test]
+    fn parser_builds_typed_compound_pipeline_stages() {
+        let cases = [
+            ("if true; then echo yes; fi | cat", 0),
+            ("for item in alpha beta; do echo $item; done | wc -l", 1),
+            ("{ echo grouped; } | cat", 2),
+            ("(echo isolated) | cat", 3),
+            ("greet() { echo hello; } | cat", 4),
+        ];
+        for (source, expected) in cases {
+            let parsed = parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let CommandNode::AndOr(and_or) = &parsed.items[0].command else {
+                panic!("expected pipeline for {source}");
+            };
+            assert_eq!(and_or.first.stages.len(), 2, "{source}");
+            match (&and_or.first.stages[0], expected) {
+                (PipelineStage::Compound(CommandNode::If(_)), 0)
+                | (PipelineStage::Compound(CommandNode::For(_)), 1)
+                | (PipelineStage::Compound(CommandNode::Group(_)), 2)
+                | (PipelineStage::Compound(CommandNode::Subshell(_)), 3)
+                | (PipelineStage::Compound(CommandNode::FunctionDefinition(_)), 4) => {}
+                _ => panic!(
+                    "unexpected first stage for {source}: {:?}",
+                    and_or.first.stages[0]
+                ),
+            }
+            assert!(matches!(and_or.first.stages[1], PipelineStage::Simple(_)));
+        }
     }
 
     #[test]

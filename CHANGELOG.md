@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- Introduce typed pipeline stages for simple and compound AST nodes.
+- Execute if/for/while/case/group/subshell stages directly in child processes with pipeline descriptor wiring and process-group membership.
+- Execute shell functions as isolated pipeline stages while preserving the parent shell's function definitions and positional arguments.
+- Add parser and integration coverage for compound, multi-stage, and function pipelines.
+
 ## 0.9.4
 
 - Refresh the shell guide with pipefail, job-control, command-resolution, umask, and status-builtin usage.

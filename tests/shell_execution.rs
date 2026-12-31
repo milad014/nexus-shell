@@ -155,6 +155,50 @@ fn executes_pipelines_and_conditionals() {
 }
 
 #[test]
+fn executes_compound_and_function_pipeline_stages() {
+    let cases = [
+        ("if true; then printf hello; fi | cat", "hello"),
+        (
+            "for item in alpha beta; do printf '%s\\n' \"$item\"; done | wc -l",
+            "2\n",
+        ),
+        ("{ printf grouped; } | cat", "grouped"),
+        ("(printf isolated) | cat", "isolated"),
+        (
+            "greet() { printf '%s\\n' \"$1\"; }; greet hello | tr a-z A-Z",
+            "HELLO\n",
+        ),
+        (
+            "case beta in alpha) printf no ;; beta) printf case-ok ;; esac | cat",
+            "case-ok",
+        ),
+        (
+            "count=0; while test \"$count\" -lt 2; do printf loop; count=$((count + 1)); done | cat",
+            "looploop",
+        ),
+        ("if true; then printf hello; fi | cat | tr a-z A-Z", "HELLO"),
+    ];
+    for (script, expected) in cases {
+        let output = mx(&["-c", script], None);
+        assert!(
+            output.status.success(),
+            "script failed: {script}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "unexpected output for {script}"
+        );
+    }
+    let output = mx(
+        &["-c", "set -o pipefail; if true; then false; fi | cat"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
 fn executes_until_loops_from_command_line() {
     let directory = temp_dir("until-loop");
     let marker = directory.join("ready");

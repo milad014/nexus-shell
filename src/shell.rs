@@ -2,7 +2,7 @@ use crate::plugins;
 use nix::sys::signal::{self, Signal, kill as send_signal};
 use nix::sys::stat::{Mode, umask};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::{Pid, getpgrp, setpgid, tcgetpgrp, tcsetpgrp};
+use nix::unistd::{ForkResult, Pid, fork, getpgrp, setpgid, tcgetpgrp, tcsetpgrp};
 use rustyline::completion::{Completer, Pair};
 use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -1810,6 +1810,70 @@ impl Drop for BuiltinRedirections {
     }
 }
 
+fn spawn_compound_pipeline_stage(
+    node: &language::CommandNode,
+    previous_stdout: Option<OwnedFd>,
+    has_next: bool,
+    process_group: Pid,
+) -> io::Result<(Pid, Option<OwnedFd>, Pid)> {
+    let (next_reader, next_writer) = if has_next {
+        let (reader, writer) = nix::unistd::pipe().map_err(io::Error::from)?;
+        (Some(reader), Some(writer))
+    } else {
+        (None, None)
+    };
+    io::stdout().flush()?;
+    io::stderr().flush()?;
+    // SAFETY: the shell executor is single-threaded and no shell mutex is held
+    // across fork. The child immediately installs pipeline descriptors and
+    // executes the already-parsed AST without re-entering the Rust runtime.
+    match unsafe { fork() }.map_err(io::Error::from)? {
+        ForkResult::Child => {
+            let target_group = if process_group.as_raw() == 0 {
+                Pid::from_raw(0)
+            } else {
+                process_group
+            };
+            let _ = setpgid(Pid::from_raw(0), target_group);
+            if let Some(stdin) = &previous_stdout
+                && unsafe { nix::libc::dup2(stdin.as_raw_fd(), 0) } < 0
+            {
+                std::process::exit(1);
+            }
+            if let Some(stdout) = &next_writer
+                && unsafe { nix::libc::dup2(stdout.as_raw_fd(), 1) } < 0
+            {
+                std::process::exit(1);
+            }
+            drop(previous_stdout);
+            drop(next_reader);
+            drop(next_writer);
+            let item = language::ListItem {
+                command: node.clone(),
+                background: false,
+                source: String::new(),
+            };
+            let status = execute_script(&language::Script { items: vec![item] });
+            std::process::exit(if is_control_status(status) {
+                1
+            } else {
+                status.clamp(0, 255)
+            });
+        }
+        ForkResult::Parent { child } => {
+            drop(next_writer);
+            let group = if process_group.as_raw() == 0 {
+                Pid::from_raw(child.as_raw())
+            } else {
+                process_group
+            };
+            let _ = setpgid(child, group);
+            drop(previous_stdout);
+            Ok((child, next_reader, group))
+        }
+    }
+}
+
 fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 {
     let mut preexpanded_single_command = None;
     if pipeline.commands.len() == 1 {
@@ -1951,9 +2015,77 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
     } else {
         Pid::from_raw(0)
     };
-    let command_count = pipeline.commands.len();
+    let command_count = pipeline.stages.len();
 
-    for (index, parsed) in pipeline.commands.iter().enumerate() {
+    for (index, stage) in pipeline.stages.iter().enumerate() {
+        if let language::PipelineStage::Compound(node) = stage {
+            match spawn_compound_pipeline_stage(
+                node,
+                previous_stdout.take(),
+                index + 1 < command_count,
+                process_group,
+            ) {
+                Ok((pid, next, group)) => {
+                    process_group = group;
+                    child_pids.push(pid);
+                    previous_stdout = next;
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("mx: pipeline: unable to launch compound stage: {error}");
+                    if process_group.as_raw() != 0 {
+                        let _ = wait_foreground(process_group, &mut child_pids);
+                    }
+                    return 1;
+                }
+            }
+        }
+        let language::PipelineStage::Simple(parsed) = stage else {
+            unreachable!();
+        };
+        let function_name = parsed
+            .words
+            .iter()
+            .map(language::Word::literal)
+            .find(|word| split_assignment(word).is_none());
+        let is_function_stage = command_count > 1
+            && function_name.as_ref().is_some_and(|name| {
+                functions()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .contains_key(name)
+            });
+        if is_function_stage {
+            let function_pipeline = language::Pipeline {
+                commands: vec![parsed.clone()],
+                stages: vec![language::PipelineStage::Simple(parsed.clone())],
+                negated: false,
+            };
+            let function_node = language::CommandNode::AndOr(language::AndOr {
+                first: function_pipeline,
+                rest: Vec::new(),
+            });
+            match spawn_compound_pipeline_stage(
+                &function_node,
+                previous_stdout.take(),
+                index + 1 < command_count,
+                process_group,
+            ) {
+                Ok((pid, next, group)) => {
+                    process_group = group;
+                    child_pids.push(pid);
+                    previous_stdout = next;
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("mx: pipeline: unable to launch function stage: {error}");
+                    if process_group.as_raw() != 0 {
+                        let _ = wait_foreground(process_group, &mut child_pids);
+                    }
+                    return 1;
+                }
+            }
+        }
         let pipeline_builtin = command_count > 1
             && (parsed.words.is_empty() && !parsed.redirects.is_empty()
                 || parsed

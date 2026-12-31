@@ -1001,13 +1001,37 @@ fn execute_and_or(command: &language::AndOr, background: bool) -> i32 {
     status
 }
 
+fn execute_if_clause(clause: &language::IfClause) -> i32 {
+    let condition_status = execute_script(&clause.condition);
+    if condition_status == 0 {
+        execute_script(&clause.then_body)
+    } else if let Some(else_if) = &clause.else_if {
+        execute_if_clause(else_if)
+    } else if let Some(else_body) = &clause.else_body {
+        execute_script(else_body)
+    } else {
+        0
+    }
+}
+
 fn execute_script(script: &language::Script) -> i32 {
     let mut status = 0;
     for item in &script.items {
-        status = if item.background && !item.command.rest.is_empty() {
-            spawn_background_list(item)
-        } else {
-            execute_and_or(&item.command, item.background)
+        status = match &item.command {
+            language::CommandNode::AndOr(command) => {
+                if item.background && !command.rest.is_empty() {
+                    spawn_background_list(item)
+                } else {
+                    execute_and_or(command, item.background)
+                }
+            }
+            language::CommandNode::If(clause) => {
+                if item.background {
+                    spawn_background_list(item)
+                } else {
+                    execute_if_clause(clause)
+                }
+            }
         };
         set_last_status(status);
     }
@@ -1249,9 +1273,10 @@ pub fn run_interactive(login_mode: bool) -> ExitCode {
                 match language::parse(command) {
                     Ok(script) => {
                         if script.items.len() == 1
-                            && script.items[0].command.first.commands.len() == 1
+                            && let language::CommandNode::AndOr(command) = &script.items[0].command
+                            && command.first.commands.len() == 1
                         {
-                            let words = script.items[0].command.first.commands[0]
+                            let words = command.first.commands[0]
                                 .words
                                 .iter()
                                 .map(expand_word)
@@ -1290,11 +1315,18 @@ pub fn run_interactive(login_mode: bool) -> ExitCode {
 mod tests {
     use super::*;
 
+    fn simple_command(script: &language::Script) -> &language::AndOr {
+        let language::CommandNode::AndOr(command) = &script.items[0].command else {
+            panic!("expected a simple command list");
+        };
+        command
+    }
+
     #[test]
     fn shell_parser_handles_quoted_arguments() {
         let parsed = language::parse("printf '%s\\n' 'hello world'").unwrap();
         assert_eq!(
-            parsed.items[0].command.first.commands[0]
+            simple_command(&parsed).first.commands[0]
                 .words
                 .iter()
                 .map(language::Word::literal)
@@ -1308,6 +1340,25 @@ mod tests {
         assert_eq!(run_command_code("! true"), 1);
         assert_eq!(run_command_code("! false"), 0);
         assert_eq!(run_command_code("! true && false"), 1);
+    }
+
+    #[test]
+    fn if_clauses_execute_only_the_selected_branch() {
+        let path = std::env::temp_dir().join(format!("mili-if-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "if false; then printf wrong > {path}; elif true; then if true; then printf selected > {path}; fi; else printf wrong > {path}; fi",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "selected");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn if_without_else_returns_success_when_no_branch_matches() {
+        assert_eq!(run_command_code("if false; then true; fi"), 0);
+        assert_eq!(run_command_code("if true; then false; fi"), 1);
     }
 
     #[test]

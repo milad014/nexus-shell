@@ -219,13 +219,16 @@ impl Pane {
         let Ok(script) = crate::shell::language::parse(&self.input_mirror) else {
             return;
         };
-        if script.items.len() != 1
-            || !script.items[0].command.rest.is_empty()
-            || script.items[0].command.first.commands.len() != 1
-        {
+        if script.items.len() != 1 {
             return;
         }
-        let words = &script.items[0].command.first.commands[0].words;
+        let crate::shell::language::CommandNode::AndOr(command) = &script.items[0].command else {
+            return;
+        };
+        if !command.rest.is_empty() || command.first.commands.len() != 1 {
+            return;
+        }
+        let words = &command.first.commands[0].words;
         if words
             .first()
             .map(crate::shell::language::Word::literal)

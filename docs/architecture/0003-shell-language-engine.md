@@ -50,7 +50,7 @@ Each foreground pipeline is placed in a process group. MILI transfers terminal f
 
 ## Known limitations
 
-Compound commands, functions, arrays, subshells, here-documents, process substitution, arithmetic expansion, parameter modifiers, file-descriptor duplication, full IFS semantics, and all POSIX/Bash corner cases remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
+The initial if/then/elif/else/fi compound command is supported as a standalone list item. for/while/case loops, functions, arrays, subshells, here-documents, process substitution, arithmetic expansion, parameter modifiers, file-descriptor duplication, full IFS semantics, and compound commands embedded in pipelines or conditional lists remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
 
 ## Consequences
 

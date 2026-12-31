@@ -396,8 +396,22 @@ pub struct AndOr {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandNode {
+    AndOr(AndOr),
+    If(IfClause),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfClause {
+    pub condition: Script,
+    pub then_body: Script,
+    pub else_body: Option<Script>,
+    pub else_if: Option<Box<IfClause>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListItem {
-    pub command: AndOr,
+    pub command: CommandNode,
     pub background: bool,
     pub source: String,
 }
@@ -434,9 +448,41 @@ impl Parser<'_> {
         syntax_error(message, offset)
     }
 
+    fn is_keyword(&self, keyword: &str) -> bool {
+        matches!(
+            self.peek(),
+            Some(TokenKind::Word(word))
+                if word.parts.len() == 1
+                    && word.parts[0].quote == QuoteMode::Unquoted
+                    && word.parts[0].text == keyword
+        )
+    }
+
+    fn expect_keyword(&mut self, keyword: &str) -> Result<(), SyntaxError> {
+        if self.is_keyword(keyword) {
+            self.take();
+            Ok(())
+        } else {
+            Err(self.error_here(format!("expected '{keyword}'")))
+        }
+    }
+
+    fn skip_separators(&mut self) {
+        while matches!(self.peek(), Some(TokenKind::Semicolon)) {
+            self.take();
+        }
+    }
+
     fn parse_script(&mut self) -> Result<Script, SyntaxError> {
+        self.parse_script_until(&[])
+    }
+
+    fn parse_script_until(&mut self, stop_words: &[&str]) -> Result<Script, SyntaxError> {
         let mut script = Script::default();
         while self.peek().is_some() {
+            if stop_words.iter().any(|word| self.is_keyword(word)) {
+                break;
+            }
             if matches!(
                 self.peek(),
                 Some(TokenKind::Semicolon | TokenKind::Ampersand)
@@ -444,7 +490,11 @@ impl Parser<'_> {
                 return Err(self.error_here("unexpected command separator"));
             }
             let start_offset = self.tokens[self.cursor].offset;
-            let command = self.parse_and_or()?;
+            let command = if self.is_keyword("if") {
+                CommandNode::If(self.parse_if_clause()?)
+            } else {
+                CommandNode::AndOr(self.parse_and_or()?)
+            };
             let end_offset = self
                 .tokens
                 .get(self.cursor)
@@ -475,6 +525,47 @@ impl Parser<'_> {
             });
         }
         Ok(script)
+    }
+
+    fn parse_if_clause(&mut self) -> Result<IfClause, SyntaxError> {
+        self.expect_keyword("if")?;
+        self.parse_if_tail()
+    }
+
+    fn parse_if_tail(&mut self) -> Result<IfClause, SyntaxError> {
+        self.skip_separators();
+        let condition = self.parse_script_until(&["then"])?;
+        if condition.items.is_empty() {
+            return Err(self.error_here("expected a condition before 'then'"));
+        }
+        self.expect_keyword("then")?;
+        self.skip_separators();
+        let then_body = self.parse_script_until(&["elif", "else", "fi"])?;
+
+        let mut else_body = None;
+        let mut else_if = None;
+        if self.is_keyword("elif") {
+            self.take();
+            else_if = Some(Box::new(self.parse_if_tail()?));
+            return Ok(IfClause {
+                condition,
+                then_body,
+                else_body,
+                else_if,
+            });
+        } else if self.is_keyword("else") {
+            self.take();
+            self.skip_separators();
+            else_body = Some(self.parse_script_until(&["fi"])?);
+        }
+        self.expect_keyword("fi")?;
+
+        Ok(IfClause {
+            condition,
+            then_body,
+            else_body,
+            else_if,
+        })
     }
 
     fn parse_and_or(&mut self) -> Result<AndOr, SyntaxError> {
@@ -570,6 +661,13 @@ pub fn parse(input: &str) -> Result<Script, SyntaxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn and_or(item: &ListItem) -> &AndOr {
+        let CommandNode::AndOr(command) = &item.command else {
+            panic!("expected a simple command list");
+        };
+        command
+    }
 
     fn word(value: &str) -> Word {
         Word {
@@ -700,7 +798,7 @@ mod tests {
     fn parser_builds_pipeline_and_redirections() {
         let script = parse("cat <input | grep hello >output").unwrap();
         assert_eq!(script.items.len(), 1);
-        let pipeline = &script.items[0].command.first;
+        let pipeline = &and_or(&script.items[0]).first;
         assert_eq!(pipeline.commands.len(), 2);
         assert_eq!(pipeline.commands[0].words[0].literal(), "cat");
         assert_eq!(
@@ -718,22 +816,62 @@ mod tests {
         let item = &script.items[0];
         assert!(item.background);
         assert_eq!(item.source, "build && test || notify");
-        assert_eq!(item.command.rest.len(), 2);
-        assert_eq!(item.command.rest[0].0, ConditionalOperator::And);
-        assert_eq!(item.command.rest[1].0, ConditionalOperator::Or);
+        assert_eq!(and_or(item).rest.len(), 2);
+        assert_eq!(and_or(item).rest[0].0, ConditionalOperator::And);
+        assert_eq!(and_or(item).rest[1].0, ConditionalOperator::Or);
     }
 
     #[test]
     fn parser_supports_pipeline_negation_without_splitting_bang_inside_words() {
         let script = parse("! false | cat; echo bang!word").unwrap();
-        let pipeline = &script.items[0].command.first;
+        let pipeline = &and_or(&script.items[0]).first;
         assert!(pipeline.negated);
         assert_eq!(pipeline.commands.len(), 2);
         assert_eq!(
-            script.items[1].command.first.commands[0].words[1].literal(),
+            and_or(&script.items[1]).first.commands[0].words[1].literal(),
             "bang!word"
         );
         assert!(parse("!").is_err());
+    }
+
+    #[test]
+    fn parser_builds_if_elif_else_and_nested_if_nodes() {
+        let script = parse(
+            "if false; then echo no; elif true; then if true; then echo nested; fi; else echo fallback; fi",
+        )
+        .unwrap();
+        let CommandNode::If(clause) = &script.items[0].command else {
+            panic!("expected an if clause");
+        };
+        assert_eq!(clause.condition.items.len(), 1);
+        assert_eq!(clause.then_body.items.len(), 1);
+        let elif = clause.else_if.as_ref().expect("expected elif branch");
+        assert_eq!(elif.condition.items.len(), 1);
+        let CommandNode::If(_) = &elif.then_body.items[0].command else {
+            panic!("expected nested if clause");
+        };
+        assert!(clause.else_body.is_none());
+    }
+
+    #[test]
+    fn parser_rejects_missing_if_condition_and_closing_fi() {
+        assert!(parse("if; then true; fi").is_err());
+        assert!(parse("if true; then echo yes").is_err());
+        assert!(parse("if true; then echo yes; else echo no").is_err());
+    }
+
+    #[test]
+    fn parser_accepts_multiline_if_and_preserves_quoted_keywords() {
+        let script =
+            parse("if true\nthen\n  echo 'else fi then'\nelse\n  echo fallback\nfi").unwrap();
+        let CommandNode::If(clause) = &script.items[0].command else {
+            panic!("expected an if clause");
+        };
+        assert_eq!(clause.then_body.items.len(), 1);
+        assert_eq!(clause.else_body.as_ref().unwrap().items.len(), 1);
+
+        let quoted = parse("echo 'if'").unwrap();
+        assert!(matches!(quoted.items[0].command, CommandNode::AndOr(_)));
     }
 
     #[test]
@@ -758,7 +896,7 @@ mod tests {
         let continued = parse("echo one\\\necho two").unwrap();
         assert_eq!(continued.items.len(), 1);
         assert_eq!(
-            continued.items[0].command.first.commands[0]
+            and_or(&continued.items[0]).first.commands[0]
                 .words
                 .iter()
                 .map(Word::literal)

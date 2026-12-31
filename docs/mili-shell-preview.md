@@ -33,7 +33,7 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - Brace command groups `{ ...; }` that execute in the current shell context.
 - POSIX-style shell functions with positional parameters, return, and shift.
 - Pipeline negation with a standalone !, for example ! grep -q needle file.
-- Environment expansion: $NAME, braced variable names, $?, and $$.
+- Environment expansion: $NAME, braced variable names, `${VAR:-default}`, `${VAR:=default}`, `${VAR:+alternate}`, `${#VAR}`, $?, and $$.
 - Integer arithmetic expansion `$((...))` with variables, parentheses, unary signs, and `+`, `-`, `*`, `/`, `%` operators.
 - Unquoted field splitting on whitespace.
 - Filename expansion for unquoted *, ?, and bracket patterns.
@@ -52,7 +52,7 @@ Foreground pipelines run in their own process groups. MILI temporarily transfers
 
 ## Current shell-language limitations
 
-MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators/assignment expressions, parameter modifiers with default values, and advanced file-descriptor duplication and ordering combinations. for loops currently require an explicit `in` word list; numbered break/continue levels are not implemented; plain break and continue are supported inside loops. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
+MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators/assignment expressions and parameter pattern-removal modifiers, and advanced file-descriptor duplication and ordering combinations. for loops currently require an explicit `in` word list; numbered break/continue levels are not implemented; plain break and continue are supported inside loops. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
 
 MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
 

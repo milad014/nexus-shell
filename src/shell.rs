@@ -814,6 +814,78 @@ fn matching_arithmetic_expansion(chars: &[char], start: usize) -> Option<(usize,
     None
 }
 
+fn expand_parameter_expression(expression: &str) -> String {
+    if let Some(name) = expression.strip_prefix('#')
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return env::var(name)
+            .map(|value| value.chars().count().to_string())
+            .unwrap_or_else(|_| "0".into());
+    }
+
+    let operators = [":-", ":=", ":+", ":?", "-", "=", "+", "?"];
+    let Some((name, operator, word)) = operators.iter().find_map(|operator| {
+        expression.find(operator).map(|position| {
+            (
+                &expression[..position],
+                *operator,
+                &expression[position + operator.len()..],
+            )
+        })
+    }) else {
+        return env::var(expression).unwrap_or_default();
+    };
+    if name.is_empty()
+        || !name.chars().enumerate().all(|(index, ch)| {
+            ch == '_' || ch.is_ascii_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+        })
+    {
+        return String::new();
+    }
+
+    let current = env::var(name).ok();
+    let is_unset = current.is_none();
+    let is_empty = current.as_deref().is_none_or(str::is_empty);
+    let use_word = match operator {
+        "-" => is_unset,
+        ":-" => is_unset || is_empty,
+        "=" => is_unset,
+        ":=" => is_unset || is_empty,
+        "+" => !is_unset,
+        ":+" => !is_unset && !is_empty,
+        "?" => is_unset,
+        ":?" => is_unset || is_empty,
+        _ => false,
+    };
+    if use_word {
+        let expanded = expand_text(word);
+        if matches!(operator, "=" | ":=") {
+            // SAFETY: the shell executor mutates its environment on one thread.
+            unsafe {
+                env::set_var(name, &expanded);
+            }
+        } else if matches!(operator, "?" | ":?") {
+            eprintln!(
+                "mx: {name}: {}",
+                if word.is_empty() {
+                    "parameter is unset or null".to_owned()
+                } else {
+                    expanded.clone()
+                }
+            );
+            return String::new();
+        }
+        expanded
+    } else if matches!(operator, "+" | ":+") {
+        String::new()
+    } else {
+        current.unwrap_or_default()
+    }
+}
+
 fn expand_text(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut result = String::new();
@@ -878,8 +950,8 @@ fn expand_text(text: &str) -> String {
         if chars.get(index + 1) == Some(&'{')
             && let Some(end) = chars[index + 2..].iter().position(|ch| *ch == '}')
         {
-            let name: String = chars[index + 2..index + 2 + end].iter().collect();
-            result.push_str(&env::var(&name).unwrap_or_default());
+            let expression: String = chars[index + 2..index + 2 + end].iter().collect();
+            result.push_str(&expand_parameter_expression(&expression));
             index += end + 3;
             continue;
         }
@@ -1039,6 +1111,7 @@ fn split_assignment(value: &str) -> Option<(&str, &str)> {
 }
 
 fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 {
+    let mut preexpanded_single_command = None;
     if pipeline.commands.len() == 1 {
         let words = expand_command_words(&pipeline.commands[0].words);
         let assignments = words
@@ -1074,6 +1147,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             }
             return status;
         }
+        preexpanded_single_command = Some(words);
     }
 
     let mut child_pids: Vec<Pid> = Vec::new();
@@ -1087,7 +1161,13 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
     let command_count = pipeline.commands.len();
 
     for (index, parsed) in pipeline.commands.iter().enumerate() {
-        let words = expand_command_words(&parsed.words);
+        let words = if command_count == 1 {
+            preexpanded_single_command
+                .take()
+                .unwrap_or_else(|| expand_command_words(&parsed.words))
+        } else {
+            expand_command_words(&parsed.words)
+        };
         if words.is_empty() {
             eprintln!("mx: empty command in pipeline");
             if process_group.as_raw() != 0 {
@@ -1960,6 +2040,24 @@ mod tests {
     #[test]
     fn shell_parser_rejects_unclosed_quotes() {
         assert!(language::parse("echo 'unfinished").is_err());
+    }
+
+    #[test]
+    fn parameter_expansion_supports_default_assignment_alternates_and_length() {
+        unsafe {
+            env::remove_var("MILI_PARAMETER_TEST");
+        }
+        assert_eq!(expand_text("${MILI_PARAMETER_TEST:-fallback}"), "fallback");
+        assert_eq!(expand_text("${MILI_PARAMETER_TEST:=assigned}"), "assigned");
+        assert_eq!(
+            expand_text("${MILI_PARAMETER_TEST:+alternate}"),
+            "alternate"
+        );
+        assert_eq!(expand_text("${#MILI_PARAMETER_TEST}"), "8");
+        assert_eq!(env::var("MILI_PARAMETER_TEST").unwrap(), "assigned");
+        unsafe {
+            env::remove_var("MILI_PARAMETER_TEST");
+        }
     }
 
     #[test]

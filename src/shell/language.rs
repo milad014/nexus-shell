@@ -336,7 +336,8 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
         while i < chars.len() {
             let (word_offset, current) = chars[i];
             if current.is_whitespace()
-                || matches!(current, '|' | '&' | ';' | '(' | ')' | '{' | '}' | '<' | '>')
+                || matches!(current, '|' | '&' | ';' | '(' | ')' | '<' | '>')
+                || (!consumed && matches!(current, '{' | '}'))
             {
                 break;
             }

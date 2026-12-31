@@ -299,6 +299,45 @@ fn subshell_groups_isolate_environment_and_working_directory() {
 }
 
 #[test]
+fn expands_common_parameter_default_and_length_operators() {
+    let output = mx(
+        &[
+            "-c",
+            "unset MILI_PARAMETER_TEST; printf '%s:%s:%s' ${MILI_PARAMETER_TEST:-fallback} ${MILI_PARAMETER_TEST:=assigned} ${#MILI_PARAMETER_TEST}",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "fallback:assigned:8"
+    );
+}
+
+#[test]
+fn external_command_words_are_expanded_once() {
+    let directory = temp_dir("single-expansion");
+    let file = directory.join("side-effect.txt");
+    let command = format!(
+        "printf '%s' $(printf x >> {}; printf value)",
+        file.display()
+    );
+    let output = mx(&["-c", &command], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "value");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn expands_integer_arithmetic_expressions() {
     let output = mx(
         &[

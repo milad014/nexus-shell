@@ -1558,6 +1558,9 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
 
 fn execute_pipeline(pipeline: &language::Pipeline, background: bool) -> i32 {
     let status = execute_pipeline_raw(pipeline, background);
+    if is_control_status(status) {
+        return status;
+    }
     if pipeline.negated && !background {
         if status == 0 { 1 } else { 0 }
     } else {
@@ -1605,6 +1608,9 @@ fn spawn_background_list(item: &language::ListItem) -> i32 {
 fn execute_and_or(command: &language::AndOr, background: bool) -> i32 {
     let mut status = execute_pipeline(&command.first, background && command.rest.is_empty());
     for (operator, pipeline) in &command.rest {
+        if is_control_status(status) {
+            return status;
+        }
         let should_run = match operator {
             language::ConditionalOperator::And => status == 0,
             language::ConditionalOperator::Or => status != 0,
@@ -1618,6 +1624,9 @@ fn execute_and_or(command: &language::AndOr, background: bool) -> i32 {
 
 fn execute_if_clause(clause: &language::IfClause) -> i32 {
     let condition_status = execute_script(&clause.condition);
+    if is_control_status(condition_status) {
+        return condition_status;
+    }
     if condition_status == 0 {
         execute_script(&clause.then_body)
     } else if let Some(else_if) = &clause.else_if {
@@ -1666,6 +1675,7 @@ fn execute_for_clause(clause: &language::ForClause) -> i32 {
                 status = 0;
                 continue;
             }
+            RETURN_STATUS => return status,
             _ => {}
         }
     }
@@ -1674,7 +1684,14 @@ fn execute_for_clause(clause: &language::ForClause) -> i32 {
 
 fn execute_while_clause(clause: &language::WhileClause) -> i32 {
     let mut status = 0;
-    while (execute_script(&clause.condition) != 0) == clause.until {
+    loop {
+        let condition_status = execute_script(&clause.condition);
+        if is_control_status(condition_status) {
+            return condition_status;
+        }
+        if (condition_status != 0) != clause.until {
+            break;
+        }
         status = execute_loop_body(&clause.body);
         match status {
             BREAK_STATUS => {
@@ -1696,6 +1713,7 @@ fn execute_while_clause(clause: &language::WhileClause) -> i32 {
                 status = 0;
                 continue;
             }
+            RETURN_STATUS => return status,
             _ => {}
         }
     }
@@ -1731,6 +1749,10 @@ fn execute_case_clause(clause: &language::CaseClause) -> i32 {
         }
     }
     0
+}
+
+fn is_control_status(status: i32) -> bool {
+    matches!(status, BREAK_STATUS | CONTINUE_STATUS | RETURN_STATUS)
 }
 
 fn execute_script(script: &language::Script) -> i32 {
@@ -1794,7 +1816,7 @@ fn execute_script(script: &language::Script) -> i32 {
                 }
             }
         };
-        if matches!(status, BREAK_STATUS | CONTINUE_STATUS | RETURN_STATUS) {
+        if is_control_status(status) {
             return status;
         }
         set_last_status(status);
@@ -2241,6 +2263,27 @@ mod tests {
         let script = format!("while test -e {path}; do rm {path}; done", path = path_text);
         assert_eq!(run_command_code(&script), 0);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn control_flow_propagates_through_negation_conditionals_and_loops() {
+        assert_eq!(run_command_code("for x in a b; do ! break; false; done"), 0);
+        assert_eq!(
+            run_command_code("for x in a b; do if break; then false; fi; done"),
+            0
+        );
+        assert_eq!(
+            run_command_code(
+                "mili_return_test() { for x in a b; do return 23; done; false; }; mili_return_test"
+            ),
+            23
+        );
+        assert_eq!(
+            run_command_code(
+                "mili_return_test2() { while true; do ! return 19; done; false; }; mili_return_test2"
+            ),
+            19
+        );
     }
 
     #[test]

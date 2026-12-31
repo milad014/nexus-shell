@@ -26,7 +26,7 @@ Vertical/horizontal splits, pane focus, pane close, proportional resizing, scrol
 
 ## Plugin boundary
 
-The initial plugin catalog contains built-in feature modules for history, completion, autosuggestions, and syntax feedback. Third-party executable plugins and remote plugin installation are intentionally deferred until a permission model and sandbox boundary exist.
+The plugin catalog contains built-in feature modules and supports metadata-only installation from GitHub or a local directory using a versioned manifest. A local registry maps user-chosen aliases to GitHub sources. External code is never checked out or executed during installation. Requested capabilities are recorded but all permissions remain denied; executable plugins stay disabled until a permission broker and sandbox boundary exist.
 
 ## Consequences
 

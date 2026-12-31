@@ -76,7 +76,10 @@ fn help() {
     println!("  mx shell                      Start the experimental MILI shell");
     println!("  mx parse <command>            Print the parsed shell AST");
     println!("  mx ui                         Start the MILI split-pane workspace");
-    println!("  mx plugin [marketplace|list|install|remove] Manage MILI plugins");
+    println!("  mx plugin marketplace|search <query> Browse plugin catalogs");
+    println!("  mx plugin install <name|github:OWNER/REPO[@REF]|PATH>");
+    println!("  mx plugin registry [list|add|remove] Manage local plugin sources");
+    println!("  mx plugin info|permissions <id> Inspect external plugin metadata");
     println!("  mx context                     Inspect project context and suggestions");
     println!("  mx http                        Build and send an interactive HTTP request");
     println!("  mx process [list|search|show|kill] Inspect and manage processes");

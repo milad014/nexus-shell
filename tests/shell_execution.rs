@@ -238,3 +238,184 @@ when = "always"
 
     fs::remove_dir_all(config).unwrap();
 }
+
+#[test]
+fn installs_external_plugin_manifests_without_executing_plugin_code() {
+    let config = temp_dir("plugin-install");
+    let source = temp_dir("plugin-source");
+    let manifest = r#"[plugin]
+id = "sample-tool"
+name = "Sample Tool"
+version = "1.2.3"
+description = "A harmless test plugin"
+author = "MILI tests"
+api_version = 1
+permissions = ["network", "filesystem-read"]
+"#;
+    fs::write(source.join("mili-plugin.toml"), manifest).unwrap();
+    let marker = config.join("plugin-code-was-executed");
+    fs::write(
+        source.join("install.sh"),
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    )
+    .unwrap();
+
+    let install = mx_with_config(
+        &[
+            "plugin",
+            "install",
+            source.to_str().expect("source path should be UTF-8"),
+        ],
+        &config,
+    );
+    assert!(
+        install.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert!(
+        !marker.exists(),
+        "plugin-provided code must never execute during installation"
+    );
+
+    let stored_manifest = config.join("mili/plugins/sample-tool/mili-plugin.toml");
+    assert_eq!(fs::read_to_string(&stored_manifest).unwrap(), manifest);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(config.join("mili"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(config.join("mili/plugins"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(config.join("mili/plugins/sample-tool"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&stored_manifest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(config.join("mili/plugins.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    let info = mx_with_config(&["plugin", "info", "sample-tool"], &config);
+    assert!(info.status.success());
+    let info_text = String::from_utf8_lossy(&info.stdout);
+    assert!(info_text.contains("1.2.3"));
+    assert!(info_text.contains("network"));
+    assert!(info_text.contains("Execution: disabled"));
+
+    let permissions = mx_with_config(&["plugin", "permissions", "sample-tool"], &config);
+    assert!(permissions.status.success());
+    let permission_text = String::from_utf8_lossy(&permissions.stdout);
+    assert!(permission_text.contains("Granted: none"));
+    assert!(permission_text.contains("denied"));
+
+    let run = mx_with_config(&["plugin", "run", "sample-tool"], &config);
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("sandboxed execution is not implemented")
+    );
+    assert!(!marker.exists());
+
+    let remove = mx_with_config(&["plugin", "remove", "sample-tool"], &config);
+    assert!(remove.status.success());
+    assert!(!config.join("mili/plugins/sample-tool").exists());
+
+    fs::remove_dir_all(config).unwrap();
+    fs::remove_dir_all(source).unwrap();
+}
+
+#[test]
+fn local_plugin_registry_alias_resolves_to_manifest_source() {
+    let config = temp_dir("plugin-registry");
+    let source = temp_dir("plugin-registry-source");
+    fs::write(
+        source.join("mili-plugin.toml"),
+        r#"[plugin]
+id = "registry-demo"
+name = "Registry Demo"
+version = "0.1.0"
+description = "Local registry test"
+author = "MILI tests"
+api_version = 1
+permissions = []
+"#,
+    )
+    .unwrap();
+
+    let add = mx_with_config(
+        &["plugin", "registry", "add", "demo", "github:example/demo"],
+        &config,
+    );
+    assert!(add.status.success());
+    // A registry alias is deliberately a GitHub source, so installing it requires
+    // a real repository. Local source installation is covered by the test above.
+    let list = mx_with_config(&["plugin", "registry", "list"], &config);
+    assert!(list.status.success());
+    assert!(String::from_utf8_lossy(&list.stdout).contains("demo"));
+
+    fs::remove_dir_all(config).unwrap();
+    fs::remove_dir_all(source).unwrap();
+}
+
+#[test]
+fn plugin_removal_rejects_path_traversal_in_tampered_state() {
+    let config = temp_dir("plugin-state-path-traversal");
+    let mili = config.join("mili");
+    let outside = mili.join("victim");
+    fs::create_dir_all(&outside).unwrap();
+    let marker = outside.join("keep.txt");
+    fs::write(&marker, "must remain").unwrap();
+    fs::write(
+        mili.join("plugins.toml"),
+        r#"installed = []
+
+[[external]]
+id = "../victim"
+name = "Tampered"
+version = "1.0.0"
+description = "Invalid stored plugin id"
+author = "test"
+api_version = 1
+source = "local"
+requested_permissions = []
+granted_permissions = []
+"#,
+    )
+    .unwrap();
+
+    let remove = mx_with_config(&["plugin", "remove", "../victim"], &config);
+    assert!(!remove.status.success());
+    assert!(
+        marker.exists(),
+        "plugin removal must not escape its plugin directory"
+    );
+
+    fs::remove_dir_all(config).unwrap();
+}

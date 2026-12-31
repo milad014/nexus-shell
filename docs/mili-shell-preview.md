@@ -81,16 +81,31 @@ Workspace capabilities:
 
 The Command Palette includes pane creation, pane switching, close, resize, terminal clearing, project context, HTTP request builder, process and port inspection, workflow listing, plugin marketplace, help, and quit actions. The HTTP request builder opens as a full-screen terminal workbench with separate request and response panes; it does not launch an external GUI.
 
-## Built-in plugins
+## Plugin marketplace and external manifests
 
-Plugin state is stored in XDG_CONFIG_HOME/mili/plugins.toml or ~/.config/mili/plugins.toml.
+Built-in plugin state is stored in XDG_CONFIG_HOME/mili/plugins.toml or ~/.config/mili/plugins.toml. External plugin manifests are stored under ~/.config/mili/plugins/.
 
 ~~~bash
 mx plugin marketplace
 mx plugin install history autocomplete autosuggestions syntax-highlighting context-awareness http-client process-manager port-manager workflow-recorder
-mx plugin remove autosuggestions
-mx plugin remove syntax-highlighting
+
+# Register a GitHub source under a short local alias
+mx plugin registry add sample github:OWNER/REPOSITORY
+mx plugin registry list
+mx plugin install sample
+
+# Or install directly from GitHub, optionally pinning a branch or tag
+mx plugin install github:OWNER/REPOSITORY@v1.0.0
+
+# Inspect metadata and requested capabilities
+mx plugin info sample-plugin
+mx plugin permissions sample-plugin
+mx plugin remove sample-plugin
 ~~~
+
+An external repository must contain a root-level mili-plugin.toml manifest. MILI fetches GitHub repositories without checking out their worktree, reads only the manifest, records the resolved commit, and stores the manifest locally. Local-directory installation follows the same metadata-only path. Plugin-provided scripts, build files, hooks, and binaries are never run or copied during installation.
+
+Every external permission is denied by default. mx plugin permissions reports requested permissions and confirms that none are granted. mx plugin run deliberately refuses to execute external code until the sandbox and permission broker are implemented. The local registry is a user-managed alias list, not a centrally curated or signed public marketplace.
 
 Available built-in plugins:
 
@@ -104,7 +119,7 @@ Available built-in plugins:
 - port-manager — inspect listening sockets and request release of a port after confirmation.
 - workflow-recorder — record named command sequences and replay them step by step.
 
-Use `mx plugin marketplace` to browse the built-in catalog. `mx workflow record NAME` starts a recorder; enter one command per line, then `:save`. `mx workflow show NAME` inspects a workflow and `mx workflow run NAME` replays it, stopping on the first failing step. Workflows are stored locally under `~/.config/mili/workflows/`.
+See docs/plugin-development.md for the manifest format and installation security model.
 
 Developer tools:
 
@@ -121,7 +136,7 @@ mx ports release PORT
 
 Process termination and port release require explicit confirmation. Port release uses `ss` to inspect listeners and `lsof` to resolve owning PIDs; install `iproute2` and `lsof` for full functionality. The HTTP workbench requires `curl` and stays inside the current terminal session. Use Left/Right to choose the method, Tab / Shift+Tab to move between fields, Enter to add a line in Headers or Body, F5 or Ctrl+Enter to send, PageUp/PageDown to scroll the response, and Esc to close the workbench.
 
-The current catalog contains built-in, auditable feature modules. Third-party downloadable executable plugins, remote repositories, plugin signatures, and a plugin sandbox are not implemented. MILI does not silently execute downloaded plugin code.
+The built-in catalog remains auditable. External GitHub/local manifest ingestion and a user-managed source registry are implemented, but signatures, dependency resolution, a permission broker, and sandboxed plugin execution are not. MILI does not execute downloaded plugin code.
 
 ## Login-shell migration checklist
 

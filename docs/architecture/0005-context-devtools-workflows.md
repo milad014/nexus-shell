@@ -42,7 +42,11 @@ The first recorder version is explicit/manual: it does not silently capture ever
 
 The catalog includes shell plugins (history, autocomplete, autosuggestions, syntax highlighting) and developer-tool plugins (context awareness, HTTP client, process manager, port manager, workflow recorder). Plugin installation state is stored in the user's MILI configuration directory.
 
-The current marketplace is a built-in feature catalog. It does not download or execute third-party code. A remote registry, package signing, version/dependency resolution, permission manifests, and sandboxing must be designed before external plugins are supported.
+The marketplace combines the built-in feature catalog with metadata-only external plugin installation. mx plugin install github:OWNER/REPOSITORY[@REF] fetches a repository without checking out files, reads only the root mili-plugin.toml, records the resolved commit, and stores the manifest under ~/.config/mili/plugins/<id>/. Local directories are supported for development. mx plugin registry add ALIAS github:OWNER/REPOSITORY creates a user-managed source alias; it is not a centrally curated public registry.
+
+Manifest API version 1 has a [plugin] table with id, name, version, description, author, api_version, and optional permissions. IDs are lowercase kebab-case. Known permissions are filesystem-read, filesystem-write, network, process-spawn, shell-execute, and environment-read. Unknown permissions and API versions are rejected. Installation never grants permissions, copies binaries, checks out a Git worktree, or runs plugin scripts. mx plugin info and mx plugin permissions inspect stored metadata. mx plugin run explicitly refuses external execution.
+
+This is not yet a signed or executable public marketplace. Release signatures, dependency resolution, a permission broker, update/rollback management, and sandboxed execution remain future work.
 
 ## GitHub Pages
 

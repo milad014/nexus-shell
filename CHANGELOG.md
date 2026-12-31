@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Add the type builtin to identify shell builtins, functions, and executable files on PATH.
+- Support type -t for machine-friendly classification and type -a for all executable matches.
+- Add integration coverage for known and unknown command resolution.
+
+
 ## 0.6.6
 
 - Add the set -o pipefail shell option and its set +o pipefail counterpart.

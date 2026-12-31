@@ -1283,3 +1283,22 @@ fn pipefail_option_uses_rightmost_nonzero_pipeline_status() {
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "0");
 }
+
+#[test]
+fn type_builtin_resolves_builtins_functions_and_external_commands() {
+    let output = mx(
+        &["-c", "greet() { :; }; type -t cd greet sh; type -a sh"],
+        None,
+    );
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("builtin\nfunction\nfile\n"));
+    assert!(stdout.contains("sh is "));
+
+    let output = mx(&["-c", "type mx_missing_command_for_test"], None);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not found"));
+
+    let output = mx(&["-c", "type"], None);
+    assert_eq!(output.status.code(), Some(2));
+}

@@ -259,6 +259,7 @@ fn is_builtin_name(name: &str) -> bool {
             | "return"
             | "shift"
             | "set"
+            | "type"
             | "help"
             | "exit"
             | "quit"
@@ -377,6 +378,80 @@ fn builtin(args: &[String]) -> Option<i32> {
                     }
                 }
             }
+        }
+        "type" => {
+            let mut all = false;
+            let mut kind_only = false;
+            let mut names = Vec::new();
+            for argument in &args[1..] {
+                match argument.as_str() {
+                    "-a" => all = true,
+                    "-t" => kind_only = true,
+                    _ if argument.starts_with('-') => {
+                        eprintln!("mx: type: unsupported option: {argument}");
+                        return Some(2);
+                    }
+                    _ => names.push(argument.as_str()),
+                }
+            }
+            if names.is_empty() {
+                eprintln!("mx: type: expected at least one name");
+                return Some(2);
+            }
+            let mut result = 0;
+            for name in names {
+                let is_function = functions()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .contains_key(name);
+                let mut found = false;
+                if is_builtin_name(name) {
+                    if kind_only {
+                        println!("builtin");
+                    } else {
+                        println!("{name} is a shell builtin");
+                    }
+                    found = true;
+                }
+                if is_function {
+                    if kind_only {
+                        println!("function");
+                    } else {
+                        println!("{name} is a shell function");
+                    }
+                    found = true;
+                }
+                if let Some(path) = env::var_os("PATH") {
+                    for directory in env::split_paths(&path) {
+                        let candidate = directory.join(name);
+                        #[cfg(unix)]
+                        let executable = {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::metadata(&candidate).is_ok_and(|metadata| {
+                                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                            })
+                        };
+                        #[cfg(not(unix))]
+                        let executable = candidate.is_file();
+                        if executable {
+                            if kind_only {
+                                println!("file");
+                            } else {
+                                println!("{} is {}", name, candidate.display());
+                            }
+                            found = true;
+                            if !all {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !found {
+                    eprintln!("mx: type: {name}: not found");
+                    result = 1;
+                }
+            }
+            Some(result)
         }
         "help" => {
             println!("MILI Shell {VERSION} — experimental preview");

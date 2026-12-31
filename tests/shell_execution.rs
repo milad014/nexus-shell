@@ -1386,3 +1386,23 @@ fn umask_builtin_reads_sets_and_formats_permissions() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("umask 0027"));
 }
+
+#[test]
+fn true_false_and_colon_are_status_builtins() {
+    let output = mx(
+        &[
+            "-c",
+            "true; printf '%s' $?; false; printf '%s' $?; :; printf '%s' $?",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "010");
+
+    let output = mx(&["-c", "type -t true; type -t false; type -t :"], None);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "builtin\nbuiltin\nbuiltin\n"
+    );
+}

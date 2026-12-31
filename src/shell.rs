@@ -265,6 +265,9 @@ fn is_builtin_name(name: &str) -> bool {
             | "command"
             | "builtin"
             | "umask"
+            | "true"
+            | "false"
+            | ":"
             | "help"
             | "exit"
             | "quit"
@@ -506,14 +509,6 @@ fn builtin(args: &[String]) -> Option<i32> {
                     .unwrap_or_else(|error| error.into_inner())
                     .contains_key(name);
                 let mut found = false;
-                if is_builtin_name(name) {
-                    if kind_only {
-                        println!("builtin");
-                    } else {
-                        println!("{name} is a shell builtin");
-                    }
-                    found = true;
-                }
                 if is_function {
                     if kind_only {
                         println!("function");
@@ -522,7 +517,17 @@ fn builtin(args: &[String]) -> Option<i32> {
                     }
                     found = true;
                 }
-                if let Some(path) = env::var_os("PATH") {
+                if (all || !found) && is_builtin_name(name) {
+                    if kind_only {
+                        println!("builtin");
+                    } else {
+                        println!("{name} is a shell builtin");
+                    }
+                    found = true;
+                }
+                if (all || !found)
+                    && let Some(path) = env::var_os("PATH")
+                {
                     for directory in env::split_paths(&path) {
                         let candidate = directory.join(name);
                         #[cfg(unix)]
@@ -554,10 +559,12 @@ fn builtin(args: &[String]) -> Option<i32> {
             }
             Some(result)
         }
+        "true" | ":" => Some(0),
+        "false" => Some(1),
         "help" => {
             println!("MILI Shell {VERSION} — experimental preview");
             println!(
-                "Builtins: cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, set, type, kill, command, builtin, umask, break, continue, return, shift, help, exit"
+                "Builtins: cd, pwd, export, unset, read, clear, history, source, jobs, fg, bg, wait, set, type, kill, command, builtin, umask, true, false, :, break, continue, return, shift, help, exit"
             );
             println!("Operators: |, &&, ||, ;, &, <, >, >>, 2>");
             println!("Options: set -o pipefail (or set +o pipefail)");

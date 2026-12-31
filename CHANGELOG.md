@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.3
+
+- Add the standard true, false, and colon status builtins.
+- Expose the new status builtins through command classification and shell help.
+- Add integration coverage for exit-status behavior and builtin introspection.
+
+
 ## 0.9.2
 
 - Add the umask builtin with octal read/set support and symbolic permission output.

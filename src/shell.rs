@@ -238,6 +238,31 @@ fn prompt() -> String {
     format!("\x1b[36m{user}@{host}\x1b[0m:\x1b[34m{cwd}\x1b[0m ❯ ")
 }
 
+fn is_builtin_name(name: &str) -> bool {
+    matches!(
+        name,
+        "cd" | "pwd"
+            | "export"
+            | "unset"
+            | "read"
+            | "clear"
+            | "history"
+            | "source"
+            | "."
+            | "jobs"
+            | "fg"
+            | "bg"
+            | "wait"
+            | "break"
+            | "continue"
+            | "return"
+            | "shift"
+            | "help"
+            | "exit"
+            | "quit"
+    )
+}
+
 fn builtin(args: &[String]) -> Option<i32> {
     let command = args.first()?.as_str();
     match command {
@@ -1328,34 +1353,47 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
     let command_count = pipeline.commands.len();
 
     for (index, parsed) in pipeline.commands.iter().enumerate() {
-        let words = if command_count == 1 {
-            preexpanded_single_command
-                .take()
-                .unwrap_or_else(|| expand_command_words(&parsed.words))
+        let pipeline_builtin = command_count > 1
+            && parsed.redirects.is_empty()
+            && parsed
+                .words
+                .first()
+                .is_some_and(|word| is_builtin_name(&word.literal()));
+        let mut command;
+        if pipeline_builtin {
+            let executable = env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("mx"));
+            command = Command::new(executable);
+            command.arg("-c").arg(&parsed.source);
         } else {
-            expand_command_words(&parsed.words)
-        };
-        if words.is_empty() {
-            eprintln!("mx: empty command in pipeline");
-            if process_group.as_raw() != 0 {
-                let _ = wait_foreground(process_group, &mut child_pids);
+            let words = if command_count == 1 {
+                preexpanded_single_command
+                    .take()
+                    .unwrap_or_else(|| expand_command_words(&parsed.words))
+            } else {
+                expand_command_words(&parsed.words)
+            };
+            if words.is_empty() {
+                eprintln!("mx: empty command in pipeline");
+                if process_group.as_raw() != 0 {
+                    let _ = wait_foreground(process_group, &mut child_pids);
+                }
+                return 2;
             }
-            return 2;
-        }
 
-        let assignment_count = words
-            .iter()
-            .take_while(|word| split_assignment(word).is_some())
-            .count();
-        let mut command_words = words[assignment_count..].iter();
-        let Some(program) = command_words.next() else {
-            continue;
-        };
-        let mut command = Command::new(program);
-        command.args(command_words);
-        for assignment in words.iter().take(assignment_count) {
-            if let Some((key, value)) = split_assignment(assignment) {
-                command.env(key, value);
+            let assignment_count = words
+                .iter()
+                .take_while(|word| split_assignment(word).is_some())
+                .count();
+            let mut command_words = words[assignment_count..].iter();
+            let Some(program) = command_words.next() else {
+                continue;
+            };
+            command = Command::new(program);
+            command.args(command_words);
+            for assignment in words.iter().take(assignment_count) {
+                if let Some((key, value)) = split_assignment(assignment) {
+                    command.env(key, value);
+                }
             }
         }
         if let Some(stdout) = previous_stdout.take() {
@@ -1458,7 +1496,14 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                 drop(child);
             }
             Err(error) => {
-                eprintln!("mx: {}: {error}", words[0]);
+                eprintln!(
+                    "mx: {}: {error}",
+                    parsed
+                        .words
+                        .first()
+                        .map(|word| word.literal())
+                        .unwrap_or_else(|| parsed.source.clone())
+                );
                 if process_group.as_raw() != 0 {
                     let _ = wait_foreground(process_group, &mut child_pids);
                 }

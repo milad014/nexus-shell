@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+- Execute simple shell built-ins in isolated child shells when they appear as pipeline stages.
+- Add `scripts/verify.sh` for repeatable formatting, test, lint, and release-build verification.
+- Add a safe user-local installer with atomic replacement and automatic binary backup; it does not modify the account login shell.
+
 ## 0.4.2
 
 - Add basic custom `IFS` field splitting, including non-whitespace delimiters, empty fields, and empty-IFS behavior.

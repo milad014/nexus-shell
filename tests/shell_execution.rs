@@ -109,6 +109,36 @@ fn explicit_login_flag_rejects_non_tty_invocation() {
 }
 
 #[test]
+fn executes_shell_builtins_as_isolated_pipeline_stages() {
+    let output = mx(
+        &[
+            "-c",
+            "printf 'alpha\\n' | read value && echo pipeline-read-ok",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "pipeline-read-ok\n"
+    );
+
+    let output = mx(
+        &[
+            "-c",
+            "printf 'alpha\\n' | read -r value && echo raw-read-ok",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "raw-read-ok\n");
+}
+
+#[test]
 fn executes_pipelines_and_conditionals() {
     let output = mx(
         &[

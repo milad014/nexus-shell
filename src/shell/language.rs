@@ -472,6 +472,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
 pub struct Command {
     pub words: Vec<Word>,
     pub redirects: Vec<Redirection>,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1033,6 +1034,11 @@ impl Parser<'_> {
     }
 
     fn parse_command(&mut self) -> Result<Command, SyntaxError> {
+        let command_start = self
+            .tokens
+            .get(self.cursor)
+            .map(|token| token.offset)
+            .unwrap_or(self.eof_offset);
         let mut words = Vec::new();
         let mut redirects = Vec::new();
         loop {
@@ -1126,7 +1132,22 @@ impl Parser<'_> {
         if words.is_empty() && redirects.is_empty() {
             return Err(self.error_here("expected a command"));
         }
-        Ok(Command { words, redirects })
+        let command_end = self
+            .tokens
+            .get(self.cursor)
+            .map(|token| token.offset)
+            .unwrap_or(self.eof_offset);
+        let source = self
+            .source
+            .get(command_start..command_end)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        Ok(Command {
+            words,
+            redirects,
+            source,
+        })
     }
 }
 
@@ -1313,6 +1334,8 @@ mod tests {
         assert_eq!(script.items.len(), 1);
         let pipeline = &and_or(&script.items[0]).first;
         assert_eq!(pipeline.commands.len(), 2);
+        assert_eq!(pipeline.commands[0].source, "cat <input");
+        assert_eq!(pipeline.commands[1].source, "grep hello >output");
         assert_eq!(pipeline.commands[0].words[0].literal(), "cat");
         assert_eq!(
             pipeline.commands[0].redirects[0].kind,

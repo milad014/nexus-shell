@@ -1550,7 +1550,12 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                     .iter()
                     .map(|word| word.literal())
                     .find(|word| split_assignment(word).is_none())
-                    .is_some_and(|word| is_builtin_name(&word)));
+                    .is_some_and(|word| is_builtin_name(&word))
+                || !parsed.words.is_empty()
+                    && parsed
+                        .words
+                        .iter()
+                        .all(|word| split_assignment(&word.literal()).is_some()));
         let mut command;
         if pipeline_builtin {
             let executable = env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("mx"));
@@ -1760,10 +1765,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
         })
     };
     if stopped {
-        let id = child_pids
-            .first()
-            .map(|pid| pid.as_raw() as u32)
-            .unwrap_or_default();
+        let id = next_job_id();
         println!(
             "
 [{id}] stopped"

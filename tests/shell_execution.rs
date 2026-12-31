@@ -1179,3 +1179,16 @@ fn ambiguous_redirects_fail_without_creating_joined_filename() {
     assert!(dir.join("a b").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn assignment_only_pipeline_stages_do_not_hang_or_modify_parent() {
+    let output = mx(
+        &[
+            "-c",
+            r#"printf data | PIPELINE_ONLY=changed; printf '%s' "$PIPELINE_ONLY""#,
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+}

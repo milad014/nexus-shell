@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3
+
+- Run assignment-only pipeline stages in isolated shell processes.
+- Use consistent job identifiers for stopped foreground pipelines.
+
 ## 0.6.2
 
 - Reject ambiguous redirect targets for builtins and external commands instead of joining fields into an unintended filename.

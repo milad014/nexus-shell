@@ -15,9 +15,10 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{ChildStdout, Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicU32, Ordering},
@@ -1343,7 +1344,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
     }
 
     let mut child_pids: Vec<Pid> = Vec::new();
-    let mut previous_stdout: Option<ChildStdout> = None;
+    let mut previous_stdout: Option<OwnedFd> = None;
     let embedded_background = env::var_os("MILI_BACKGROUND_SUBSHELL").is_some();
     let mut process_group = if embedded_background {
         getpgrp()
@@ -1401,15 +1402,26 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
         } else if index > 0 {
             command.stdin(Stdio::null());
         }
-        if index + 1 < command_count {
-            command.stdout(Stdio::piped());
-        }
-
+        let mut next_stdout = None;
+        let mut stdout_snapshot = if index + 1 < command_count {
+            let (reader, writer) = nix::unistd::pipe().expect("pipeline pipe");
+            let snapshot = writer.try_clone().expect("pipeline writer clone");
+            command.stdout(Stdio::from(writer));
+            next_stdout = Some(reader);
+            Some(snapshot)
+        } else {
+            None
+        };
         let mut here_doc_body: Option<String> = None;
         let mut stderr_to_stdout = false;
         for redirect in &parsed.redirects {
             if redirect.kind == language::RedirectionKind::StderrToStdout {
-                stderr_to_stdout = true;
+                if let Some(snapshot) = &stdout_snapshot {
+                    command.stderr(Stdio::from(snapshot.try_clone().expect("stdout clone")));
+                    stderr_to_stdout = false;
+                } else {
+                    stderr_to_stdout = true;
+                }
                 continue;
             }
             if redirect.kind == language::RedirectionKind::Stderr {
@@ -1428,9 +1440,21 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                     });
                     Ok(Stdio::piped())
                 }
-                language::RedirectionKind::Stdout => open_output(&target, false).map(Stdio::from),
-                language::RedirectionKind::StdoutAppend => {
-                    open_output(&target, true).map(Stdio::from)
+                language::RedirectionKind::Stdout | language::RedirectionKind::StdoutAppend => {
+                    open_output(
+                        &target,
+                        redirect.kind == language::RedirectionKind::StdoutAppend,
+                    )
+                    .and_then(|file| {
+                        if stderr_to_stdout {
+                            let snapshot = nix::unistd::dup(std::io::stdout().as_fd())
+                                .map_err(io::Error::from)?;
+                            command.stderr(Stdio::from(snapshot));
+                            stderr_to_stdout = false;
+                        }
+                        stdout_snapshot = Some(file.try_clone()?.into());
+                        Ok(Stdio::from(file))
+                    })
                 }
                 language::RedirectionKind::Stderr => open_output(&target, false).map(Stdio::from),
                 language::RedirectionKind::StderrToStdout => unreachable!(),
@@ -1481,6 +1505,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
 
         match command.spawn() {
             Ok(mut child) => {
+                drop(stdout_snapshot);
                 if let Some(body) = here_doc_body
                     && let Some(mut stdin) = child.stdin.take()
                 {
@@ -1491,7 +1516,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                 } else {
                     let _ = setpgid(Pid::from_raw(child.id() as i32), process_group);
                 }
-                previous_stdout = child.stdout.take();
+                previous_stdout = next_stdout;
                 child_pids.push(Pid::from_raw(child.id() as i32));
                 drop(child);
             }

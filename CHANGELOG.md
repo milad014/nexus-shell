@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4
+
+- Preserve left-to-right ordering for `2>&1` and stdout redirection, including pipeline stages.
+- Add integration coverage for both redirection orders.
+
 ## 0.4.3
 
 - Execute simple shell built-ins in isolated child shells when they appear as pipeline stages.

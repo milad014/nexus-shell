@@ -546,6 +546,31 @@ fn strips_leading_tabs_from_here_document_with_double_less_than_dash() {
 }
 
 #[test]
+fn stderr_duplication_preserves_left_to_right_order() {
+    let dir = temp_dir("redirect-order");
+    let file = dir.join("out");
+    let script = format!("sh -c 'echo OUT; echo ERR >&2' 2>&1 >{}", file.display());
+    let output = mx(&["-c", &script], None);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ERR\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "OUT\n");
+    let script = format!("sh -c 'echo OUT; echo ERR >&2' >{} 2>&1", file.display());
+    let output = mx(&["-c", &script], None);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "OUT\nERR\n");
+    let script = format!(
+        "sh -c 'echo OUT; echo ERR >&2' 2>&1 >{} | cat",
+        file.display()
+    );
+    let output = mx(&["-c", &script], None);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ERR\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "OUT\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn merges_stderr_into_redirected_stdout() {
     let directory = temp_dir("stderr-stdout-dup");
     let file = directory.join("combined.txt");

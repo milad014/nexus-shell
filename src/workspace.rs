@@ -225,10 +225,13 @@ impl Pane {
         let crate::shell::language::CommandNode::AndOr(command) = &script.items[0].command else {
             return;
         };
-        if !command.rest.is_empty() || command.first.commands.len() != 1 {
+        if !command.rest.is_empty() || command.first.stages.len() != 1 {
             return;
         }
-        let words = &command.first.commands[0].words;
+        let crate::shell::language::PipelineStage::Simple(simple) = &command.first.stages[0] else {
+            return;
+        };
+        let words = &simple.words;
         if words
             .first()
             .map(crate::shell::language::Word::literal)

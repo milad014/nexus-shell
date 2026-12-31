@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1
+
+- Remove the legacy duplicate command-vector representation from pipeline ASTs.
+- Attach trailing redirections to compound commands and execute them with descriptor restoration.
+- Cover redirected compound commands both standalone and as pipeline stages.
+- Expand pipeline regression tests for function arguments, case/while stages, repeated multi-stage pipelines, and background execution.
+
 ## 0.10.0
 
 - Introduce typed pipeline stages for simple and compound AST nodes.

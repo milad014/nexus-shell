@@ -495,10 +495,7 @@ pub enum RedirectionKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pipeline {
-    /// Compatibility view for simple-command consumers. Compound stages are
-    /// represented by empty placeholders; new execution code must use `stages`.
-    pub commands: Vec<Command>,
-    /// Ordered, typed pipeline stages. This is the canonical pipeline AST.
+    /// Ordered, typed pipeline stages.
     pub stages: Vec<PipelineStage>,
     pub negated: bool,
 }
@@ -531,6 +528,10 @@ pub enum CommandNode {
     FunctionDefinition(FunctionDefinition),
     Subshell(SubshellClause),
     Group(GroupClause),
+    Redirected {
+        command: Box<CommandNode>,
+        redirects: Vec<Redirection>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -701,6 +702,26 @@ impl Parser<'_> {
                 CommandNode::AndOr(self.parse_and_or()?)
             };
             let command = match command {
+                compound @ (CommandNode::If(_)
+                | CommandNode::For(_)
+                | CommandNode::While(_)
+                | CommandNode::Case(_)
+                | CommandNode::FunctionDefinition(_)
+                | CommandNode::Subshell(_)
+                | CommandNode::Group(_)) => {
+                    let redirects = self.parse_trailing_redirections()?;
+                    if redirects.is_empty() {
+                        compound
+                    } else {
+                        CommandNode::Redirected {
+                            command: Box::new(compound),
+                            redirects,
+                        }
+                    }
+                }
+                other => other,
+            };
+            let command = match command {
                 CommandNode::If(clause) if matches!(self.peek(), Some(TokenKind::Pipe)) => {
                     CommandNode::AndOr(self.parse_and_or_from_compound(CommandNode::If(clause))?)
                 }
@@ -727,6 +748,11 @@ impl Parser<'_> {
                     CommandNode::AndOr(
                         self.parse_and_or_from_compound(CommandNode::FunctionDefinition(function))?,
                     )
+                }
+                redirected @ CommandNode::Redirected { .. }
+                    if matches!(self.peek(), Some(TokenKind::Pipe)) =>
+                {
+                    CommandNode::AndOr(self.parse_and_or_from_compound(redirected)?)
                 }
                 other => other,
             };
@@ -1088,24 +1114,7 @@ impl Parser<'_> {
             self.take();
             stages.push(self.parse_pipeline_stage()?);
         }
-        // Keep the legacy simple-command view available to existing helpers
-        // while migrating the executor to the typed stage representation.
-        let commands = stages
-            .iter()
-            .map(|stage| match stage {
-                PipelineStage::Simple(command) => command.clone(),
-                PipelineStage::Compound(node) => Command {
-                    words: Vec::new(),
-                    redirects: Vec::new(),
-                    source: format!("{node:?}"),
-                },
-            })
-            .collect();
-        Ok(Pipeline {
-            commands,
-            stages,
-            negated,
-        })
+        Ok(Pipeline { stages, negated })
     }
 
     fn parse_pipeline_stage(&mut self) -> Result<PipelineStage, SyntaxError> {
@@ -1129,10 +1138,41 @@ impl Parser<'_> {
             None
         };
         if let Some(node) = compound {
+            let redirects = self.parse_trailing_redirections()?;
+            let node = if redirects.is_empty() {
+                node
+            } else {
+                CommandNode::Redirected {
+                    command: Box::new(node),
+                    redirects,
+                }
+            };
             Ok(PipelineStage::Compound(node))
         } else {
             Ok(PipelineStage::Simple(self.parse_command()?))
         }
+    }
+
+    fn parse_trailing_redirections(&mut self) -> Result<Vec<Redirection>, SyntaxError> {
+        if !matches!(
+            self.peek(),
+            Some(
+                TokenKind::HereDoc
+                    | TokenKind::HereDocStrip
+                    | TokenKind::RedirectErrToStdout
+                    | TokenKind::RedirectIn
+                    | TokenKind::RedirectOut
+                    | TokenKind::RedirectAppend
+                    | TokenKind::RedirectErr
+            )
+        ) {
+            return Ok(Vec::new());
+        }
+        let command = self.parse_command()?;
+        if !command.words.is_empty() {
+            return Err(self.error_here("unexpected word after compound command redirection"));
+        }
+        Ok(command.redirects)
     }
 
     fn parse_command(&mut self) -> Result<Command, SyntaxError> {
@@ -1270,6 +1310,13 @@ pub fn parse(input: &str) -> Result<Script, SyntaxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn simple_stage(pipeline: &Pipeline, index: usize) -> &Command {
+        let PipelineStage::Simple(command) = &pipeline.stages[index] else {
+            panic!("expected simple pipeline stage at index {index}");
+        };
+        command
+    }
 
     fn and_or(item: &ListItem) -> &AndOr {
         let CommandNode::AndOr(command) = &item.command else {
@@ -1410,7 +1457,7 @@ mod tests {
         let CommandNode::AndOr(command) = &script.items[0].command else {
             panic!("expected command");
         };
-        let redirect = &command.first.commands[0].redirects[0];
+        let redirect = &simple_stage(&command.first, 0).redirects[0];
         assert_eq!(redirect.kind, RedirectionKind::HereDoc);
         assert_eq!(redirect.here_doc_body.as_deref(), Some("hello\nworld\n"));
         assert!(parse("cat <<EOF\nmissing terminator\n").is_err());
@@ -1423,7 +1470,7 @@ mod tests {
             panic!("expected command");
         };
         assert_eq!(
-            command.first.commands[0].redirects[0]
+            simple_stage(&command.first, 0).redirects[0]
                 .here_doc_body
                 .as_deref(),
             Some("first\nsecond\n")
@@ -1435,17 +1482,20 @@ mod tests {
         let script = parse("cat <input | grep hello >output").unwrap();
         assert_eq!(script.items.len(), 1);
         let pipeline = &and_or(&script.items[0]).first;
-        assert_eq!(pipeline.commands.len(), 2);
-        assert_eq!(pipeline.commands[0].source, "cat <input");
-        assert_eq!(pipeline.commands[1].source, "grep hello >output");
-        assert_eq!(pipeline.commands[0].words[0].literal(), "cat");
+        assert_eq!(pipeline.stages.len(), 2);
+        assert_eq!(simple_stage(pipeline, 0).source, "cat <input");
+        assert_eq!(simple_stage(pipeline, 1).source, "grep hello >output");
+        assert_eq!(simple_stage(pipeline, 0).words[0].literal(), "cat");
         assert_eq!(
-            pipeline.commands[0].redirects[0].kind,
+            simple_stage(pipeline, 0).redirects[0].kind,
             RedirectionKind::Stdin
         );
-        assert_eq!(pipeline.commands[1].words[0].literal(), "grep");
-        assert_eq!(pipeline.commands[1].words[1].literal(), "hello");
-        assert_eq!(pipeline.commands[1].redirects[0].target.literal(), "output");
+        assert_eq!(simple_stage(pipeline, 1).words[0].literal(), "grep");
+        assert_eq!(simple_stage(pipeline, 1).words[1].literal(), "hello");
+        assert_eq!(
+            simple_stage(pipeline, 1).redirects[0].target.literal(),
+            "output"
+        );
     }
 
     #[test]
@@ -1479,6 +1529,27 @@ mod tests {
     }
 
     #[test]
+    fn parser_attaches_redirections_to_compound_commands_and_pipeline_stages() {
+        let script = parse("if true; then echo yes; fi >output | cat").unwrap();
+        let PipelineStage::Compound(CommandNode::Redirected { command, redirects }) =
+            &and_or(&script.items[0]).first.stages[0]
+        else {
+            panic!("expected redirected compound pipeline stage");
+        };
+        assert!(matches!(command.as_ref(), CommandNode::If(_)));
+        assert_eq!(redirects.len(), 1);
+        assert_eq!(redirects[0].kind, RedirectionKind::Stdout);
+        assert_eq!(redirects[0].target.literal(), "output");
+
+        let script = parse("{ echo yes; } 2>errors").unwrap();
+        let CommandNode::Redirected { command, redirects } = &script.items[0].command else {
+            panic!("expected redirected compound command");
+        };
+        assert!(matches!(command.as_ref(), CommandNode::Group(_)));
+        assert_eq!(redirects[0].kind, RedirectionKind::Stderr);
+    }
+
+    #[test]
     fn parser_respects_conditional_precedence_and_background() {
         let script = parse("build && test || notify &").unwrap();
         let item = &script.items[0];
@@ -1494,9 +1565,9 @@ mod tests {
         let script = parse("! false | cat; echo bang!word").unwrap();
         let pipeline = &and_or(&script.items[0]).first;
         assert!(pipeline.negated);
-        assert_eq!(pipeline.commands.len(), 2);
+        assert_eq!(pipeline.stages.len(), 2);
         assert_eq!(
-            and_or(&script.items[1]).first.commands[0].words[1].literal(),
+            simple_stage(&and_or(&script.items[1]).first, 0).words[1].literal(),
             "bang!word"
         );
         assert!(parse("!").is_err());
@@ -1673,7 +1744,7 @@ mod tests {
         let continued = parse("echo one\\\necho two").unwrap();
         assert_eq!(continued.items.len(), 1);
         assert_eq!(
-            and_or(&continued.items[0]).first.commands[0]
+            simple_stage(&and_or(&continued.items[0]).first, 0)
                 .words
                 .iter()
                 .map(Word::literal)

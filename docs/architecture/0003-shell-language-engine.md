@@ -23,9 +23,11 @@ Script
 └── ListItem*
     ├── AndOr
     │   ├── Pipeline
-    │   │   └── Command*
-    │   │       ├── Word*
-    │   │       └── Redirection*
+    │   │   └── PipelineStage*
+    │   │       ├── Simple(Command)
+    │   │       │   ├── Word*
+    │   │       │   └── Redirection*
+    │   │       └── Compound(CommandNode)
     │   └── (ConditionalOperator, Pipeline)*
     └── background
 ~~~
@@ -43,6 +45,7 @@ Words retain ordered fragments with quote provenance: Unquoted, Single, Double, 
 - Redirections: <, >, >>, 2>, and canonical `2>&1`.
 - Here-documents: `<<` and tab-stripping `<<-`, with quoted delimiters and common expansion.
 - Compound commands: if/for/while/until/case, functions, subshells, and brace groups.
+- Compound AST nodes and shell functions as isolated stages in multi-command pipelines.
 - Loop control and function built-ins: break, continue, return, and shift.
 - Common parameter defaults/assignment/alternate/length forms and basic integer arithmetic expansion.
 - Token-boundary comments.
@@ -54,12 +57,13 @@ Each foreground pipeline is placed in a process group. MILI transfers terminal f
 
 ## Known limitations
 
-The implementation remains incremental and is not a complete POSIX/Bash replacement. Arrays, process substitution, advanced arithmetic operators/assignment expressions, parameter pattern-removal modifiers, full POSIX break/continue semantics beyond numbered loop levels, all POSIX IFS field-splitting edge cases, advanced file-descriptor duplication ordering, and compound commands/built-ins embedded in multi-stage pipelines are not implemented. Here-document expansion covers common variable, command, and arithmetic forms but not every POSIX quoting/backslash edge case. A standalone quoted `"$@"` preserves argument boundaries; mixed quoted/unquoted positional expansion is not fully POSIX-compatible. Job control is tested interactively but is not claimed to be fully POSIX-conformant.
+The implementation remains incremental and is not a complete POSIX/Bash replacement. Arrays, process substitution, advanced arithmetic operators/assignment expressions, full POSIX break/continue semantics beyond numbered loop levels, all POSIX IFS field-splitting edge cases, and advanced file-descriptor duplication ordering are not implemented. Compound AST nodes and shell functions are supported in multi-stage pipelines, including trailing redirections. Here-document expansion covers common variable, command, and arithmetic forms but not every POSIX quoting/backslash edge case. A standalone quoted `"$@"` preserves argument boundaries; mixed quoted/unquoted positional expansion is not fully POSIX-compatible. Job control is tested interactively but is not claimed to be fully POSIX-conformant.
 
 ## Consequences
 
 - Lexing and parsing are independently testable.
 - Quote provenance survives until expansion.
 - The executor consumes a typed AST rather than reparsing strings.
+- Pipeline stages use a single canonical `PipelineStage` representation; simple and compound stages are not mirrored into a legacy command vector.
 - MILI can add grammar features without coupling them to terminal rendering.
 - The implementation is intentionally incremental and must not be advertised as a POSIX-compatible login shell yet.

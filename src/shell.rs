@@ -1876,8 +1876,8 @@ fn spawn_compound_pipeline_stage(
 
 fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 {
     let mut preexpanded_single_command = None;
-    if pipeline.commands.len() == 1 {
-        let mut words = expand_command_words(&pipeline.commands[0].words);
+    if let [language::PipelineStage::Simple(single_command)] = pipeline.stages.as_slice() {
+        let mut words = expand_command_words(&single_command.words);
         let assignments = words
             .iter()
             .take_while(|word| split_assignment(word).is_some())
@@ -1917,7 +1917,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
         }
         let command_words = &words[assignments.len()..];
         if command_words.is_empty() {
-            if !pipeline.commands[0].redirects.is_empty() {
+            if !single_command.redirects.is_empty() {
                 let _guard = match BuiltinRedirections::new() {
                     Ok(guard) => guard,
                     Err(error) => {
@@ -1925,7 +1925,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                         return 1;
                     }
                 };
-                if let Err(error) = BuiltinRedirections::apply(&pipeline.commands[0].redirects) {
+                if let Err(error) = BuiltinRedirections::apply(&single_command.redirects) {
                     eprintln!("mx: redirection: {error}");
                     return 1;
                 }
@@ -1949,7 +1949,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                 eprintln!("mx: builtin: {}: not a builtin", command_words[1]);
                 return 1;
             }
-            if !pipeline.commands[0].redirects.is_empty() {
+            if !single_command.redirects.is_empty() {
                 let _guard = match BuiltinRedirections::new() {
                     Ok(guard) => guard,
                     Err(error) => {
@@ -1957,7 +1957,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                         return 1;
                     }
                 };
-                if let Err(error) = BuiltinRedirections::apply(&pipeline.commands[0].redirects) {
+                if let Err(error) = BuiltinRedirections::apply(&single_command.redirects) {
                     eprintln!("mx: redirection: {error}");
                     return 1;
                 }
@@ -1970,7 +1970,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                 .unwrap_or_else(|error| error.into_inner())
                 .contains_key(&command_words[0]);
         if !force_external && (is_function || is_builtin_name(&command_words[0])) {
-            if pipeline.commands[0].redirects.is_empty() {
+            if single_command.redirects.is_empty() {
                 if is_function {
                     return execute_function(&command_words[0], &command_words[1..]).unwrap_or(1);
                 }
@@ -1989,7 +1989,7 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
                     return 1;
                 }
             };
-            if let Err(error) = BuiltinRedirections::apply(&pipeline.commands[0].redirects) {
+            if let Err(error) = BuiltinRedirections::apply(&single_command.redirects) {
                 eprintln!("mx: redirection: {error}");
                 return 1;
             }
@@ -2057,7 +2057,6 @@ fn execute_pipeline_raw(pipeline: &language::Pipeline, background: bool) -> i32 
             });
         if is_function_stage {
             let function_pipeline = language::Pipeline {
-                commands: vec![parsed.clone()],
                 stages: vec![language::PipelineStage::Simple(parsed.clone())],
                 negated: false,
             };
@@ -2525,6 +2524,30 @@ fn is_control_status(status: i32) -> bool {
     matches!(status, BREAK_STATUS | CONTINUE_STATUS | RETURN_STATUS)
 }
 
+fn execute_redirected_command(
+    command: &language::CommandNode,
+    redirects: &[language::Redirection],
+) -> i32 {
+    let _guard = match BuiltinRedirections::new() {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("mx: redirection: {error}");
+            return 1;
+        }
+    };
+    if let Err(error) = BuiltinRedirections::apply(redirects) {
+        eprintln!("mx: redirection: {error}");
+        return 1;
+    }
+    execute_script(&language::Script {
+        items: vec![language::ListItem {
+            command: command.clone(),
+            background: false,
+            source: String::new(),
+        }],
+    })
+}
+
 fn execute_script(script: &language::Script) -> i32 {
     let mut status = 0;
     for item in &script.items {
@@ -2583,6 +2606,13 @@ fn execute_script(script: &language::Script) -> i32 {
                     spawn_background_list(item)
                 } else {
                     execute_script(&group.body)
+                }
+            }
+            language::CommandNode::Redirected { command, redirects } => {
+                if item.background {
+                    spawn_background_list(item)
+                } else {
+                    execute_redirected_command(command, redirects)
                 }
             }
         };
@@ -2834,13 +2864,11 @@ pub fn run_interactive(login_mode: bool) -> ExitCode {
                     Ok(script) => {
                         if script.items.len() == 1
                             && let language::CommandNode::AndOr(command) = &script.items[0].command
-                            && command.first.commands.len() == 1
+                            && command.first.stages.len() == 1
+                            && let language::PipelineStage::Simple(simple) =
+                                &command.first.stages[0]
                         {
-                            let words = command.first.commands[0]
-                                .words
-                                .iter()
-                                .map(expand_word)
-                                .collect::<Vec<_>>();
+                            let words = simple.words.iter().map(expand_word).collect::<Vec<_>>();
                             if matches!(words.first().map(String::as_str), Some("exit" | "quit")) {
                                 break;
                             }
@@ -2886,11 +2914,13 @@ mod tests {
     fn shell_parser_handles_quoted_arguments() {
         let parsed = language::parse("printf '%s\\n' 'hello world'").unwrap();
         assert_eq!(
-            simple_command(&parsed).first.commands[0]
-                .words
-                .iter()
-                .map(language::Word::literal)
-                .collect::<Vec<_>>(),
+            match &simple_command(&parsed).first.stages[0] {
+                language::PipelineStage::Simple(command) => &command.words,
+                _ => panic!("expected simple pipeline stage"),
+            }
+            .iter()
+            .map(language::Word::literal)
+            .collect::<Vec<_>>(),
             ["printf", "%s\\n", "hello world"]
         );
     }

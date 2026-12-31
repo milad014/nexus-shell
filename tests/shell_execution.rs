@@ -196,6 +196,47 @@ fn executes_compound_and_function_pipeline_stages() {
         None,
     );
     assert_eq!(output.status.code(), Some(1));
+
+    let output = mx(
+        &[
+            "-c",
+            "for item in a b c d e f g h i j; do printf '%s' \"$item\" | cat | cat; done",
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "abcdefghij");
+
+    let output = mx(&["-c", "if true; then printf bg; fi | cat & wait"], None);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("bg"));
+}
+
+#[test]
+fn compound_commands_apply_trailing_redirections_in_and_out_of_pipelines() {
+    let directory = temp_dir("compound-redirection");
+    let standalone = directory.join("standalone.txt");
+    let pipeline = directory.join("pipeline.txt");
+
+    let standalone_command = format!(
+        "if true; then printf standalone; fi > {}",
+        standalone.display()
+    );
+    let output = mx(&["-c", &standalone_command], None);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_to_string(&standalone).unwrap(), "standalone");
+
+    let pipeline_command = format!(
+        "if true; then printf pipeline; fi > {} | cat",
+        pipeline.display()
+    );
+    let output = mx(&["-c", &pipeline_command], None);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_to_string(&pipeline).unwrap(), "pipeline");
+
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

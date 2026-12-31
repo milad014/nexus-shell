@@ -4,6 +4,7 @@ mod devtools;
 mod llm;
 mod mcp;
 mod memory;
+mod orchestrator;
 mod plugins;
 mod runtime;
 mod shell;
@@ -69,6 +70,7 @@ fn help() {
     println!("  mx agent stop ID | stop-all   Stop one or all managed agents");
     println!("  mx agent logs ID [stdout|stderr] [--follow]  Read/follow agent output");
     println!("  mx agent sessions             List persisted Agent sessions");
+    println!("  mx agent run --goal TEXT [--provider ollama] [--model MODEL] [--max-steps N]");
     println!("  mx audit [--limit N]          Show the durable activity audit log");
     println!("  mx mcp serve                  Run the local MCP stdio server");
     println!("  mx acp serve                  Run the Agent Client Protocol adapter");
@@ -302,6 +304,45 @@ fn agent_logs_command(args: &[String], json_output: bool) -> ExitCode {
     }
 }
 
+fn agent_run_command(args: &[String], json_output: bool) -> ExitCode {
+    let goal = option_value(args, "--goal").unwrap_or_default();
+    let provider = option_value(args, "--provider").unwrap_or_else(|| "ollama".into());
+    let model = option_value(args, "--model")
+        .or_else(|| env::var("MILI_AGENT_MODEL").ok())
+        .unwrap_or_else(|| "qwen2.5-coder:1.5b".into());
+    let max_steps = option_value(args, "--max-steps")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(6);
+    match orchestrator::run(&provider, &model, &goal, max_steps) {
+        Ok(value) => {
+            if json_output {
+                emit_json(true, &value.to_string(), None);
+            } else {
+                println!("{}", value["content"].as_str().unwrap_or(""));
+                println!(
+                    "\nAgent status: {} | steps: {} | tool calls: {}",
+                    value["status"].as_str().unwrap_or("unknown"),
+                    value["steps"],
+                    value["tool_calls"].as_array().map(Vec::len).unwrap_or(0)
+                );
+            }
+            if value["status"] == "completed" {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("MILI Agent Orchestrator: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn agent_command(args: &[String], json: bool) -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("list") => runtime::agents(),
@@ -320,17 +361,18 @@ fn agent_command(args: &[String], json: bool) -> ExitCode {
         Some("stop-all") => runtime::stop_all_agents(),
         Some("sessions") => runtime::agent_sessions(),
         Some("logs") => return agent_logs_command(&args[1..], json),
+        Some("run") => return agent_run_command(&args[1..], json),
         _ => {
             if json {
                 emit_json(
                     false,
                     "null",
                     Some(
-                        "Supported agent commands: list, status, spawn, stop, stop-all, sessions, logs",
+                        "Supported agent commands: list, status, spawn, stop, stop-all, sessions, logs, run",
                     ),
                 );
             } else {
-                eprintln!("Usage: mx agent <list|status|spawn|stop|stop-all|sessions|logs>");
+                eprintln!("Usage: mx agent <list|status|spawn|stop|stop-all|sessions|logs|run>");
             }
             return ExitCode::from(2);
         }

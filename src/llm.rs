@@ -189,6 +189,9 @@ pub fn chat_cancellable(
             .and_then(Value::as_str),
     }
     .ok_or_else(|| format!("Provider response did not contain message content: {value}"))?;
+    if content.trim().is_empty() {
+        return Err("Provider returned an empty assistant message; use an instruction-tuned chat model rather than a base/completion-only model".into());
+    }
     crate::agent_manager::audit_action(
         "llm.chat",
         None,

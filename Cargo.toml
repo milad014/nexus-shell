@@ -1,13 +1,13 @@
 [package]
 name = "mili"
-version = "0.10.2"
+version = "0.10.3"
 edition = "2024"
 description = "An agent-native developer environment for the terminal"
 license = "MIT AND Apache-2.0"
 
 [dependencies]
 serde_json = "1.0"
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 tinyasr = { path = "vendor/tinyasr", features = ["c-api"] }
 rustyline = "19.0.0"
 ratatui = "0.30.2"

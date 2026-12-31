@@ -1,6 +1,12 @@
 # Changelog
 
+## 0.10.3
+
+- Upgrade bundled SQLite through `rusqlite` 0.41.0 / `libsqlite3-sys` 0.39.1 to include the patched SQLite 3.54.x source after RustSec identified RUSTSEC-2026-0459 in the prior bundled version.
+- Grant the CI audit action the Checks permission required to publish its audit result.
+
 ## 0.10.2
+
 
 - Restore default interactive signal dispositions in spawned command and compound-stage children.
 - Fix Ctrl+Z job stopping when the interactive line editor has installed signal handlers.

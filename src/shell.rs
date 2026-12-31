@@ -1089,6 +1089,21 @@ fn execute_while_clause(clause: &language::WhileClause) -> i32 {
     status
 }
 
+fn execute_case_clause(clause: &language::CaseClause) -> i32 {
+    let value = expand_word_fields(&clause.word).join(" ");
+    for arm in &clause.arms {
+        let matched = arm.patterns.iter().any(|pattern| {
+            expand_word_fields(pattern).iter().any(|pattern| {
+                glob::Pattern::new(pattern).is_ok_and(|pattern| pattern.matches(&value))
+            })
+        });
+        if matched {
+            return execute_script(&arm.body);
+        }
+    }
+    0
+}
+
 fn execute_script(script: &language::Script) -> i32 {
     let mut status = 0;
     for item in &script.items {
@@ -1119,6 +1134,13 @@ fn execute_script(script: &language::Script) -> i32 {
                     spawn_background_list(item)
                 } else {
                     execute_while_clause(clause)
+                }
+            }
+            language::CommandNode::Case(clause) => {
+                if item.background {
+                    spawn_background_list(item)
+                } else {
+                    execute_case_clause(clause)
                 }
             }
         };
@@ -1445,6 +1467,27 @@ mod tests {
         assert_eq!(run_command_code(&script), 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "selected");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn case_clause_selects_first_matching_pattern_and_supports_globs() {
+        // SAFETY: the test uses a unique variable name and removes it afterwards.
+        unsafe {
+            env::set_var("MILI_CASE_TEST", "json-file");
+        }
+        let path = std::env::temp_dir().join(format!("mili-case-{}.txt", std::process::id()));
+        let path_text = path.to_string_lossy();
+        let script = format!(
+            "case $MILI_CASE_TEST in text|plain) printf text > {path} ;; json-*) printf json > {path} ;; *) printf other > {path} ;; esac",
+            path = path_text
+        );
+        assert_eq!(run_command_code(&script), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "json");
+        let _ = std::fs::remove_file(path);
+        // SAFETY: clean up the unique test variable.
+        unsafe {
+            env::remove_var("MILI_CASE_TEST");
+        }
     }
 
     #[test]

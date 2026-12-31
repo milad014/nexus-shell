@@ -49,6 +49,8 @@ pub enum TokenKind {
     AndIf,
     OrIf,
     Semicolon,
+    DoubleSemicolon,
+    RightParen,
     Ampersand,
     RedirectIn,
     RedirectOut,
@@ -201,9 +203,17 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
                 i += 1;
                 Some(TokenKind::Ampersand)
             }
+            ';' if chars.get(i + 1).is_some_and(|(_, c)| *c == ';') => {
+                i += 2;
+                Some(TokenKind::DoubleSemicolon)
+            }
             ';' => {
                 i += 1;
                 Some(TokenKind::Semicolon)
+            }
+            ')' => {
+                i += 1;
+                Some(TokenKind::RightParen)
             }
             '<' => {
                 i += 1;
@@ -232,7 +242,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SyntaxError> {
         let mut consumed = false;
         while i < chars.len() {
             let (word_offset, current) = chars[i];
-            if current.is_whitespace() || matches!(current, '|' | '&' | ';' | '<' | '>') {
+            if current.is_whitespace() || matches!(current, '|' | '&' | ';' | ')' | '<' | '>') {
                 break;
             }
             if current as u32 == 96 {
@@ -401,6 +411,7 @@ pub enum CommandNode {
     If(IfClause),
     For(ForClause),
     While(WhileClause),
+    Case(CaseClause),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -421,6 +432,18 @@ pub struct ForClause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhileClause {
     pub condition: Script,
+    pub body: Script,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseClause {
+    pub word: Word,
+    pub arms: Vec<CaseArm>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseArm {
+    pub patterns: Vec<Word>,
     pub body: Script,
 }
 
@@ -495,12 +518,14 @@ impl Parser<'_> {
     fn parse_script_until(&mut self, stop_words: &[&str]) -> Result<Script, SyntaxError> {
         let mut script = Script::default();
         while self.peek().is_some() {
-            if stop_words.iter().any(|word| self.is_keyword(word)) {
+            if stop_words.iter().any(|word| self.is_keyword(word))
+                || matches!(self.peek(), Some(TokenKind::DoubleSemicolon))
+            {
                 break;
             }
             if matches!(
                 self.peek(),
-                Some(TokenKind::Semicolon | TokenKind::Ampersand)
+                Some(TokenKind::Semicolon | TokenKind::DoubleSemicolon | TokenKind::Ampersand)
             ) {
                 return Err(self.error_here("unexpected command separator"));
             }
@@ -511,6 +536,8 @@ impl Parser<'_> {
                 CommandNode::For(self.parse_for_clause()?)
             } else if self.is_keyword("while") {
                 CommandNode::While(self.parse_while_clause()?)
+            } else if self.is_keyword("case") {
+                CommandNode::Case(self.parse_case_clause()?)
             } else {
                 CommandNode::AndOr(self.parse_and_or()?)
             };
@@ -534,6 +561,7 @@ impl Parser<'_> {
                     self.take();
                     false
                 }
+                Some(TokenKind::DoubleSemicolon) => false,
                 None => false,
                 _ => return Err(self.error_here("expected ';', '&', or end of input")),
             };
@@ -618,6 +646,58 @@ impl Parser<'_> {
         let body = self.parse_script_until(&["done"])?;
         self.expect_keyword("done")?;
         Ok(WhileClause { condition, body })
+    }
+
+    fn parse_case_clause(&mut self) -> Result<CaseClause, SyntaxError> {
+        self.expect_keyword("case")?;
+        let Some(Token {
+            kind: TokenKind::Word(word),
+            ..
+        }) = self.take()
+        else {
+            return Err(self.error_here("expected a word after 'case'"));
+        };
+        self.skip_separators();
+        self.expect_keyword("in")?;
+        self.skip_separators();
+
+        let mut arms = Vec::new();
+        while !self.is_keyword("esac") && self.peek().is_some() {
+            let mut patterns = Vec::new();
+            loop {
+                let Some(Token {
+                    kind: TokenKind::Word(pattern),
+                    ..
+                }) = self.take()
+                else {
+                    return Err(self.error_here("expected a case pattern"));
+                };
+                patterns.push(pattern);
+                if matches!(self.peek(), Some(TokenKind::Pipe)) {
+                    self.take();
+                    continue;
+                }
+                break;
+            }
+            if !matches!(self.peek(), Some(TokenKind::RightParen)) {
+                return Err(self.error_here("expected ')' after case patterns"));
+            }
+            self.take();
+            self.skip_separators();
+            let body = self.parse_script_until(&["esac"])?;
+            arms.push(CaseArm { patterns, body });
+            if matches!(self.peek(), Some(TokenKind::DoubleSemicolon)) {
+                self.take();
+                self.skip_separators();
+            } else if !self.is_keyword("esac") {
+                return Err(self.error_here("expected ';;' or 'esac' after case arm"));
+            }
+        }
+        self.expect_keyword("esac")?;
+        if arms.is_empty() {
+            return Err(self.error_here("expected at least one case arm"));
+        }
+        Ok(CaseClause { word, arms })
     }
 
     fn parse_if_clause(&mut self) -> Result<IfClause, SyntaxError> {
@@ -965,6 +1045,28 @@ mod tests {
 
         let quoted = parse("echo 'if'").unwrap();
         assert!(matches!(quoted.items[0].command, CommandNode::AndOr(_)));
+    }
+
+    #[test]
+    fn parser_builds_case_arms_with_alternative_patterns() {
+        let script = parse(
+            "case $kind in\n text|plain) echo text ;;\n json) echo json ;;\n *) echo other\n esac",
+        )
+        .unwrap();
+        let CommandNode::Case(clause) = &script.items[0].command else {
+            panic!("expected case clause");
+        };
+        assert_eq!(clause.arms.len(), 3);
+        assert_eq!(
+            clause.arms[0]
+                .patterns
+                .iter()
+                .map(Word::literal)
+                .collect::<Vec<_>>(),
+            ["text", "plain"]
+        );
+        assert_eq!(clause.arms[2].patterns[0].literal(), "*");
+        assert!(parse("case value in text) echo missing-esac").is_err());
     }
 
     #[test]

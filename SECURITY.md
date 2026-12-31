@@ -18,4 +18,4 @@ Security-sensitive areas include shell event capture, local database permissions
 
 ## Supported versions
 
-Security fixes are currently targeted at the latest main-branch version. There is no formal release-support policy yet.
+For the 1.0 line, security fixes target the latest `1.0.x` release. Pre-1.0 versions are preview builds and receive no separate support guarantee. Users should update to the latest patch release; the repository's CI runs RustSec auditing against `Cargo.lock`.

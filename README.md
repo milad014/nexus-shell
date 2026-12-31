@@ -2,9 +2,9 @@
 
 **An agent-native, adaptive developer environment for Linux.**
 
-MILI is a local-first developer environment with an experimental Rust shell, a persistent local Agent Runtime, adaptive SQLite memory, and offline speech recognition.
+MILI is a local-first developer environment with MILI Shell 1.0 (stable for its documented Linux feature set), a persistent local Agent Runtime, adaptive SQLite memory, and offline speech recognition.
 
-> Status: early-stage software. The CLI, local memory, runtime transport, and Persian TinyASR transcription are implemented. Agent process supervision, LLM reasoning, semantic embeddings, and autonomous task execution are not implemented yet.
+> Status: MILI Shell 1.0 is stable for the documented shell and terminal-workspace scope. The broader agent platform remains early-stage: agent process supervision, LLM reasoning, semantic embeddings, and autonomous task execution are not implemented yet.
 
 ## Why MILI?
 
@@ -21,7 +21,7 @@ Principles:
 
 | Area | What works today |
 | --- | --- |
-| Terminal | Rust shell with pipelines, redirections, parameter/arithmetic expansion, `if`/`for`/`while`/`until`/`case`, functions, loop control, subshell/brace groups, here-documents, simple built-ins in pipelines, nested horizontal/vertical PTY workspace, Command Palette, completion and history |
+| Terminal | Stable Rust shell with simple/compound pipelines, trailing compound redirections, parameter/arithmetic expansion, `if`/`for`/`while`/`until`/`case`, functions, loop control, here-documents, `pipefail`, foreground/background job control, nested horizontal/vertical PTY workspace, Command Palette, completion and history |
 | Developer tools | Project context detection, interactive HTTP client, process and listening-port inspection |
 | Workflows | TOML workflows with parameters, success/failure conditions, dry-run, and configurable failure policy; legacy recorder remains supported |
 | Plugins | Built-in catalog, bounded GitHub/local source staging, Bubblewrap runtime, cgroup resource limits, and deny-by-default workspace/network grants |
@@ -89,7 +89,7 @@ mx workflow init release-check
 mx workflow run release-check --dry-run --set=package_manager=npm
 ~~~
 
-Launching mx in an interactive terminal starts the line-oriented MILI shell. Use mx --login to request explicit login mode, mx ui for the PTY-backed split-pane workspace, mx -c for one-shot commands, and mx run for script files. MILI is still an incremental shell and is not yet a complete POSIX/Bash replacement; keep Zsh as the account login shell until the compatibility and recovery checklist is complete. The workspace includes a searchable Command Palette and nested split groups, so horizontal and vertical splits can coexist. Built-in developer tools include project context, an interactive HTTP request builder, process and port management, and a parameterized workflow engine with dry-run and conditional steps. See the [MILI Shell guide](docs/mili-shell-preview.md) for shortcuts, plugin management, commands, and compatibility limits. The [MILI 1.0 stability checklist](docs/roadmap/1.0-stability.md) defines the release gates; 1.0 will guarantee the documented MILI scope, not full POSIX/Bash compatibility. The [MILI landing page](docs/index.html) is prepared for GitHub Pages. To publish it, open repository Settings → Pages → Build and deployment, select **GitHub Actions** as the source, and push to `main`; the included workflow deploys `docs/` automatically.
+Launching mx in an interactive terminal starts MILI Shell 1.0. Use mx --login to opt into login mode, mx ui for the PTY-backed split-pane workspace, mx -c for one-shot commands, and mx run for script files. MILI Shell 1.0 stabilizes the documented feature subset; it is not a drop-in POSIX/Bash/Zsh replacement. Keep your current account login shell unless you explicitly choose to switch. The workspace includes a searchable Command Palette and nested split groups, so horizontal and vertical splits can coexist. Built-in developer tools include project context, an interactive HTTP request builder, process and port management, and a parameterized workflow engine with dry-run and conditional steps. See the [MILI Shell guide](docs/mili-shell-preview.md) for shortcuts, plugin management, commands, and compatibility limits. The [MILI 1.0 stability checklist](docs/roadmap/1.0-stability.md) defines the release contract. See the [1.0 migration notes](docs/migration/1.0.md) for upgrade and rollback instructions. The [MILI landing page](docs/index.html) is prepared for GitHub Pages. To publish it, open repository Settings → Pages → Build and deployment, select **GitHub Actions** as the source, and push to `main`; the included workflow deploys `docs/` automatically.
 
 To enable the optional Zsh integration, add this line to ~/.zshrc:
 
@@ -192,7 +192,7 @@ The runtime currently provides the transport and shared-memory boundary. It does
 ~~~
 
 More detail:
-- [MILI Shell preview](docs/mili-shell-preview.md)
+- [MILI Shell guide](docs/mili-shell-preview.md)
 - [Shell language engine architecture](docs/architecture/0003-shell-language-engine.md)
 - [PTY-backed terminal workspace](docs/architecture/0004-terminal-workspace.md)
 - [Context-aware tools and workflows](docs/architecture/0005-context-devtools-workflows.md)

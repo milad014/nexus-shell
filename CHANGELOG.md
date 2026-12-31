@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0
+
+- Declare MILI Shell 1.0 stable for the documented Linux shell and terminal-workspace feature set.
+- Stabilize typed simple/compound pipeline stages, function pipelines, compound trailing redirections, and pipeline process-group behavior.
+- Stabilize foreground/background job control (`jobs`, `fg`, `bg`, `kill`, `wait`) with real-PTY regression coverage.
+- Define explicit non-goals instead of claiming POSIX/Bash/Zsh compatibility.
+- Add tested user-local install rollback, migration notes, malformed-startup recovery, and release verification.
+- Upgrade bundled SQLite to the patched 3.54.x source and require RustSec dependency auditing in CI.
+- Verify formatting, locked build, tests, Clippy, release build, dependency audit, and rollback on Ubuntu 22.04 and 24.04.
+
 ## 0.10.3
 
 - Upgrade bundled SQLite through `rusqlite` 0.41.0 / `libsqlite3-sys` 0.39.1 to include the patched SQLite 3.54.x source after RustSec identified RUSTSEC-2026-0459 in the prior bundled version.

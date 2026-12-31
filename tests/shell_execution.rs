@@ -155,6 +155,19 @@ fn executes_while_loops_and_loop_control_from_command_line() {
 }
 
 #[test]
+fn shell_function_return_and_shift_work_in_cli_mode() {
+    let output = mx(
+        &[
+            "-c",
+            "report() { shift; printf '%s:%s' $1 $#; return 7; }; report first second third",
+        ],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "second:2");
+}
+
+#[test]
 fn executes_case_patterns_from_command_line() {
     let output = mx(
         &[

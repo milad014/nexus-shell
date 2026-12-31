@@ -155,7 +155,7 @@ Completed:
 - POSIX login profile loading through /bin/sh -lc, including /etc/profile, ~/.profile, exported environment, and working-directory changes.
 - MILI-specific startup order: ~/.config/mili/loginrc, then ~/.config/mili/milirc for interactive sessions.
 - Non-interactive login command execution (-c) and script input through stdin.
-- Live PTY checks for Ctrl+C, Ctrl+Z, jobs, bg, fg, and terminal return.
+- Live PTY checks for interactive entry, login mode, Ctrl+C recovery, Ctrl+Z, jobs, bg, fg, and terminal return.
 - Automated coverage for login argv[0], profile environment import, loginrc ordering, and non-TTY guards.
 
 Still required:

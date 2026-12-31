@@ -1,5 +1,5 @@
 use crate::plugins;
-use nix::sys::signal::{self, Signal};
+use nix::sys::signal::{self, Signal, kill as send_signal};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpgrp, setpgid, tcgetpgrp, tcsetpgrp};
 use rustyline::completion::{Completer, Pair};
@@ -260,10 +260,51 @@ fn is_builtin_name(name: &str) -> bool {
             | "shift"
             | "set"
             | "type"
+            | "kill"
             | "help"
             | "exit"
             | "quit"
     )
+}
+
+fn parse_signal(value: &str) -> Option<Signal> {
+    let normalized = value.trim_start_matches("SIG").to_ascii_uppercase();
+    let number = normalized.parse::<i32>().ok();
+    if let Some(number) = number {
+        return Signal::try_from(number).ok();
+    }
+    let number = match normalized.as_str() {
+        "HUP" => 1,
+        "INT" => 2,
+        "QUIT" => 3,
+        "ILL" => 4,
+        "TRAP" => 5,
+        "ABRT" => 6,
+        "BUS" => 7,
+        "FPE" => 8,
+        "KILL" => 9,
+        "USR1" => 10,
+        "SEGV" => 11,
+        "USR2" => 12,
+        "PIPE" => 13,
+        "ALRM" => 14,
+        "TERM" => 15,
+        "CHLD" => 17,
+        "CONT" => 18,
+        "STOP" => 19,
+        "TSTP" => 20,
+        "TTIN" => 21,
+        "TTOU" => 22,
+        "URG" => 23,
+        "XCPU" => 24,
+        "XFSZ" => 25,
+        "VTALRM" => 26,
+        "PROF" => 27,
+        "WINCH" => 28,
+        "SYS" => 31,
+        _ => return None,
+    };
+    Signal::try_from(number).ok()
 }
 
 fn builtin(args: &[String]) -> Option<i32> {
@@ -378,6 +419,62 @@ fn builtin(args: &[String]) -> Option<i32> {
                     }
                 }
             }
+        }
+        "kill" => {
+            if args.len() == 2 && args[1] == "-l" {
+                println!(
+                    "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH SYS"
+                );
+                return Some(0);
+            }
+            let mut signal = Signal::SIGTERM;
+            let mut index = 1;
+            if let Some(option) = args.get(index)
+                && let Some(name) = option.strip_prefix('-')
+            {
+                signal = match parse_signal(name) {
+                    Some(signal) => signal,
+                    None => {
+                        eprintln!("mx: kill: invalid signal: {name}");
+                        return Some(2);
+                    }
+                };
+                index += 1;
+            }
+            if index == args.len() {
+                eprintln!("mx: kill: expected a PID or job specification");
+                return Some(2);
+            }
+            let mut result = 0;
+            for target in &args[index..] {
+                let pid = if let Some(job_id) = target
+                    .strip_prefix('%')
+                    .and_then(|value| value.parse::<u32>().ok())
+                {
+                    jobs()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .iter()
+                        .find(|job| job.id == job_id)
+                        .map(|job| Pid::from_raw(-job.pgid.as_raw()))
+                } else {
+                    target
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|pid| *pid > 0)
+                        .map(Pid::from_raw)
+                };
+                let Some(pid) = pid else {
+                    eprintln!("mx: kill: {target}: invalid or unknown process/job");
+                    result = 1;
+                    continue;
+                };
+                if let Err(error) = send_signal(pid, signal) {
+                    eprintln!("mx: kill: {target}: {error}");
+                    result = 1;
+                }
+            }
+            Some(result)
         }
         "type" => {
             let mut all = false;

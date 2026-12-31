@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Add the kill builtin with named/numeric signal selection and PID/job targets.
+- Support process-group signaling for job specifications such as %1.
+- Add kill -l signal listing and regression coverage for job termination and invalid signals.
+
+
 ## 0.7.0
 
 - Add the type builtin to identify shell builtins, functions, and executable files on PATH.

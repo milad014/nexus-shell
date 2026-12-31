@@ -1302,3 +1302,20 @@ fn type_builtin_resolves_builtins_functions_and_external_commands() {
     let output = mx(&["-c", "type"], None);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn kill_builtin_sends_signals_to_jobs_and_processes() {
+    let output = mx(
+        &["-c", "sleep 10 & kill -TERM %1; wait %1; printf '%s' $?"],
+        None,
+    );
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("143"));
+
+    let output = mx(&["-c", "kill -l"], None);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("TERM"));
+
+    let output = mx(&["-c", "kill -NOT_A_SIGNAL 123"], None);
+    assert_eq!(output.status.code(), Some(2));
+}

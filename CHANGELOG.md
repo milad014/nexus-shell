@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+- Add basic custom `IFS` field splitting, including non-whitespace delimiters, empty fields, and empty-IFS behavior.
+- Serialize shell execution unit tests that mutate process-global environment state to eliminate parallel-test races.
+- Expand integration coverage for custom IFS behavior and repeat-run test stability.
+
 ## 0.4.1
 
 - Add the `read` builtin with basic field assignment and `-r` raw input mode.

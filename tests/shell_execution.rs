@@ -354,6 +354,23 @@ fn external_exit_codes_do_not_trigger_internal_loop_control() {
 }
 
 #[test]
+fn field_splitting_respects_custom_and_empty_ifs() {
+    let output = mx(
+        &["-c", "export IFS=:; value='a::b:'; printf '<%s>' $value"],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "<a><><b><>");
+
+    let output = mx(
+        &["-c", "export IFS=; value='a b'; printf '<%s>' $value"],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "<a b>");
+}
+
+#[test]
 fn expands_parameter_prefix_and_suffix_pattern_removal() {
     let output = mx(
         &[

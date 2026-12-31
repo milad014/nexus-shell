@@ -180,6 +180,8 @@ thread_local! {
 }
 
 static FUNCTIONS: OnceLock<Mutex<HashMap<String, language::Script>>> = OnceLock::new();
+#[cfg(test)]
+static SHELL_EXECUTION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn functions() -> &'static Mutex<HashMap<String, language::Script>> {
     FUNCTIONS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1106,6 +1108,52 @@ fn expand_text(text: &str) -> String {
     result
 }
 
+fn split_fields(value: &str) -> Vec<String> {
+    let ifs = env::var("IFS").unwrap_or_else(|_| " \t\n".to_owned());
+    split_fields_with_ifs(value, &ifs)
+}
+
+fn split_fields_with_ifs(value: &str, ifs: &str) -> Vec<String> {
+    if ifs.is_empty() {
+        return vec![value.to_owned()];
+    }
+    let whitespace = ifs
+        .chars()
+        .filter(|ch| matches!(ch, ' ' | '\t' | '\n'))
+        .collect::<Vec<_>>();
+    let non_whitespace = ifs
+        .chars()
+        .filter(|ch| !matches!(ch, ' ' | '\t' | '\n'))
+        .collect::<Vec<_>>();
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut trailing_non_whitespace = false;
+    for ch in value.chars() {
+        if non_whitespace.contains(&ch) {
+            fields.push(std::mem::take(&mut current));
+            started = false;
+            trailing_non_whitespace = true;
+        } else if whitespace.contains(&ch) {
+            if started || !current.is_empty() {
+                fields.push(std::mem::take(&mut current));
+            }
+            started = false;
+            trailing_non_whitespace = false;
+        } else {
+            current.push(ch);
+            started = true;
+            trailing_non_whitespace = false;
+        }
+    }
+    if started || !current.is_empty() {
+        fields.push(current);
+    } else if trailing_non_whitespace {
+        fields.push(String::new());
+    }
+    fields
+}
+
 fn expand_word_fields(word: &language::Word) -> Vec<String> {
     if word.parts.len() == 1
         && word.parts[0].quote == language::QuoteMode::Double
@@ -1137,7 +1185,7 @@ fn expand_word_fields(word: &language::Word) -> Vec<String> {
         }
 
         if part.quote == language::QuoteMode::Unquoted {
-            let chunks = value.split_whitespace().collect::<Vec<_>>();
+            let chunks = split_fields(&value);
             if chunks.is_empty() {
                 continue;
             }
@@ -1148,7 +1196,7 @@ fn expand_word_fields(word: &language::Word) -> Vec<String> {
                     .push_str(first);
             }
             for chunk in chunks.iter().skip(1) {
-                fields.push((*chunk).to_owned());
+                fields.push(chunk.clone());
             }
         } else {
             if matches!(
@@ -1710,6 +1758,10 @@ fn execute_script(script: &language::Script) -> i32 {
 }
 
 pub fn run_command_code(command_line: &str) -> i32 {
+    #[cfg(test)]
+    let _test_guard = SHELL_EXECUTION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     match language::parse(command_line) {
         Ok(script) => execute_script(&script).clamp(0, 255),
         Err(error) => {
@@ -2273,6 +2325,16 @@ mod tests {
         unsafe {
             env::remove_var("MILI_ARITHMETIC_VALUE");
         }
+    }
+
+    #[test]
+    fn field_splitting_obeys_custom_and_empty_ifs() {
+        assert_eq!(split_fields_with_ifs("a::b:", ":"), ["a", "", "b", ""]);
+        assert_eq!(split_fields_with_ifs("a b", ""), ["a b"]);
+        assert_eq!(
+            split_fields_with_ifs("  alpha\t beta  ", " \t\n"),
+            ["alpha", "beta"]
+        );
     }
 
     #[test]

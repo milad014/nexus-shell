@@ -54,7 +54,7 @@ Each foreground pipeline is placed in a process group. MILI transfers terminal f
 
 ## Known limitations
 
-The implementation remains incremental and is not a complete POSIX/Bash replacement. Arrays, process substitution, advanced arithmetic operators/assignment expressions, parameter pattern-removal modifiers, full POSIX break/continue semantics beyond numbered loop levels, full IFS semantics, advanced file-descriptor duplication ordering, and compound commands/built-ins embedded in multi-stage pipelines are not implemented. Here-document expansion covers common variable, command, and arithmetic forms but not every POSIX quoting/backslash edge case. A standalone quoted `"$@"` preserves argument boundaries; mixed quoted/unquoted positional expansion is not fully POSIX-compatible. Job control is tested interactively but is not claimed to be fully POSIX-conformant.
+The implementation remains incremental and is not a complete POSIX/Bash replacement. Arrays, process substitution, advanced arithmetic operators/assignment expressions, parameter pattern-removal modifiers, full POSIX break/continue semantics beyond numbered loop levels, all POSIX IFS field-splitting edge cases, advanced file-descriptor duplication ordering, and compound commands/built-ins embedded in multi-stage pipelines are not implemented. Here-document expansion covers common variable, command, and arithmetic forms but not every POSIX quoting/backslash edge case. A standalone quoted `"$@"` preserves argument boundaries; mixed quoted/unquoted positional expansion is not fully POSIX-compatible. Job control is tested interactively but is not claimed to be fully POSIX-conformant.
 
 ## Consequences
 

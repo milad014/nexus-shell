@@ -1,7 +1,9 @@
+mod acp;
 mod agent_manager;
 mod devtools;
-mod memory;
+mod llm;
 mod mcp;
+mod memory;
 mod plugins;
 mod runtime;
 mod shell;
@@ -65,13 +67,20 @@ fn help() {
     println!("  mx agent status [--json]      Show Agent Runtime status");
     println!("  mx agent spawn --name NAME --workspace DIR --exec ABS_PATH [--arg ARG...]");
     println!("  mx agent stop ID | stop-all   Stop one or all managed agents");
+    println!("  mx agent logs ID [stdout|stderr] [--follow]  Read/follow agent output");
+    println!("  mx agent sessions             List persisted Agent sessions");
+    println!("  mx audit [--limit N]          Show the durable activity audit log");
     println!("  mx mcp serve                  Run the local MCP stdio server");
+    println!("  mx acp serve                  Run the Agent Client Protocol adapter");
+    println!("  mx llm models [--provider ollama|openai]");
+    println!("  mx llm chat --model MODEL --prompt TEXT [--provider NAME]");
     println!();
     println!("MEMORY & INTELLIGENCE:");
     println!("  mx memory status              Show local memory status");
     println!("  mx memory pause|resume        Pause or resume capture");
     println!("  mx memory stats               Show memory statistics");
     println!("  mx memory add                 Save a manual memory");
+    println!("  mx memory semantic QUERY      Search memories using Ollama embeddings");
     println!("  mx recall <query>             Search local history and memories");
     println!("  mx why last                   Analyze the latest failed command");
     println!("  mx insights                   Analyze usage patterns");
@@ -114,6 +123,8 @@ fn doctor(json: bool) -> ExitCode {
         ("git", command_exists("git")),
         ("cargo", command_exists("cargo")),
         ("curl", command_exists("curl")),
+        ("bubblewrap", command_exists("bwrap")),
+        ("prlimit", command_exists("prlimit")),
     ];
     let passed = checks.iter().filter(|(_, ok)| *ok).count();
     if json {
@@ -228,6 +239,69 @@ fn project_analyze(json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn agent_logs_command(args: &[String], json_output: bool) -> ExitCode {
+    let Some(id) = args.first() else {
+        eprintln!("Usage: mx agent logs <id> [stdout|stderr] [--follow]");
+        return ExitCode::from(2);
+    };
+    let stream = args
+        .get(1)
+        .map(String::as_str)
+        .filter(|v| *v != "--follow")
+        .unwrap_or("stdout");
+    let follow = args.iter().any(|arg| arg == "--follow");
+    if follow && json_output {
+        emit_json(
+            false,
+            "null",
+            Some("--follow is available in human-readable mode only"),
+        );
+        return ExitCode::from(2);
+    }
+    let mut offset = 0usize;
+    loop {
+        match runtime::agent_logs(id, stream) {
+            Ok(value) => {
+                let content = value.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                if follow {
+                    if content.len() >= offset && content.is_char_boundary(offset) {
+                        print!("{}", &content[offset..]);
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                        offset = content.len();
+                    } else {
+                        print!("{content}");
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                        offset = content.len();
+                    }
+                    let state = value
+                        .get("state")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown");
+                    if !matches!(state, "running" | "orphaned") {
+                        return ExitCode::SUCCESS;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                } else {
+                    if json_output {
+                        emit_json(true, &value.to_string(), None);
+                    } else {
+                        print!("{content}");
+                    }
+                    return ExitCode::SUCCESS;
+                }
+            }
+            Err(error) => {
+                if json_output {
+                    emit_json(false, "null", Some(&error));
+                } else {
+                    eprintln!("MILI Agent logs: {error}");
+                }
+                return ExitCode::from(1);
+            }
+        }
+    }
+}
+
 fn agent_command(args: &[String], json: bool) -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("list") => runtime::agents(),
@@ -244,11 +318,19 @@ fn agent_command(args: &[String], json: bool) -> ExitCode {
             None => Err("Usage: mx agent stop <id>".into()),
         },
         Some("stop-all") => runtime::stop_all_agents(),
+        Some("sessions") => runtime::agent_sessions(),
+        Some("logs") => return agent_logs_command(&args[1..], json),
         _ => {
             if json {
-                emit_json(false, "null", Some("Supported agent commands: list, status, spawn, stop, stop-all"));
+                emit_json(
+                    false,
+                    "null",
+                    Some(
+                        "Supported agent commands: list, status, spawn, stop, stop-all, sessions, logs",
+                    ),
+                );
             } else {
-                eprintln!("Usage: mx agent <list|status|spawn|stop|stop-all>");
+                eprintln!("Usage: mx agent <list|status|spawn|stop|stop-all|sessions|logs>");
             }
             return ExitCode::from(2);
         }
@@ -259,7 +341,10 @@ fn agent_command(args: &[String], json: bool) -> ExitCode {
             if json {
                 emit_json(true, &data.to_string(), None);
             } else {
-                println!("{}", serde_json::to_string_pretty(&data).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&data).unwrap_or_default()
+                );
             }
             ExitCode::SUCCESS
         }
@@ -268,6 +353,73 @@ fn agent_command(args: &[String], json: bool) -> ExitCode {
                 emit_json(false, "null", Some(&error));
             } else {
                 eprintln!("MILI Agent: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn audit_command(args: &[String], json_output: bool) -> ExitCode {
+    let limit = option_value(args, "--limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(50);
+    match runtime::audit_events(limit) {
+        Ok(value) => {
+            if json_output {
+                emit_json(true, &value.to_string(), None);
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("MILI Audit: {error}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn llm_command(args: &[String], json_output: bool) -> ExitCode {
+    let provider = option_value(args, "--provider").unwrap_or_else(|| "ollama".into());
+    let result = match args.first().map(String::as_str) {
+        Some("models") => llm::models(&provider),
+        Some("chat") => {
+            let model = option_value(args, "--model").unwrap_or_default();
+            let prompt = option_value(args, "--prompt").unwrap_or_default();
+            let system = option_value(args, "--system");
+            llm::chat(&provider, &model, &prompt, system.as_deref())
+        }
+        _ => {
+            eprintln!("Usage: mx llm <models|chat> [--provider ollama|openai]");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(value) => {
+            if json_output {
+                emit_json(true, &value.to_string(), None);
+            } else if let Some(content) = value.get("content").and_then(|v| v.as_str()) {
+                println!("{content}");
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                emit_json(false, "null", Some(&error));
+            } else {
+                eprintln!("MILI LLM: {error}");
             }
             ExitCode::from(1)
         }
@@ -356,6 +508,17 @@ fn memory_command(args: &[String], json_output: bool) -> ExitCode {
             let title = option_value(args, "--title").unwrap_or_default();
             let content = option_value(args, "--content").unwrap_or_default();
             memory::remember(&kind, &title, &content)
+        }
+        Some("semantic") => {
+            let query = args
+                .get(1..)
+                .unwrap_or_default()
+                .iter()
+                .filter(|v| *v != "--json")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            memory::semantic_recall(&query)
         }
         _ => {
             eprintln!("Usage: mx memory <status|stats|pause|resume|add|record>");
@@ -628,19 +791,24 @@ fn main() -> ExitCode {
     let argv0 = env::args_os().next().unwrap_or_default();
     let login_mode = is_login_invocation(&argv0);
     let args = env::args().skip(1).collect::<Vec<_>>();
-    let explicit_login = args.len() == 1 && args[0] == "--login";
+    let explicit_login = args.first().is_some_and(|arg| arg == "--login");
+    let command_args = if explicit_login {
+        &args[1..]
+    } else {
+        &args[..]
+    };
     let login_mode = login_mode || explicit_login;
     let stdin_is_terminal = std::io::stdin().is_terminal();
     if should_start_interactive_shell(&args, stdin_is_terminal) {
         return shell::run_interactive(login_mode);
     }
-    if explicit_login && !stdin_is_terminal {
-        eprintln!("mx: --login requires an interactive terminal");
+    if explicit_login && command_args.is_empty() && !stdin_is_terminal {
+        eprintln!("mx: --login requires an interactive terminal (or a command via -c)");
         return ExitCode::from(2);
     }
-    let json = args.iter().any(|arg| arg == "--json");
-    if args.first().map(String::as_str) == Some("-c") {
-        let Some(command_line) = args.get(1) else {
+    let json = command_args.iter().any(|arg| arg == "--json");
+    if command_args.first().map(String::as_str) == Some("-c") {
+        let Some(command_line) = command_args.get(1) else {
             eprintln!("Usage: mx -c \"COMMAND\"");
             return ExitCode::from(2);
         };
@@ -650,10 +818,11 @@ fn main() -> ExitCode {
             shell::run_command(command_line)
         };
     }
-    if login_mode && args.is_empty() && !stdin_is_terminal {
+    if login_mode && command_args.is_empty() && !stdin_is_terminal {
         return shell::run_login_stdin();
     }
-    let command = args.first().map(String::as_str).unwrap_or("help");
+    let command = command_args.first().map(String::as_str).unwrap_or("help");
+    let args = command_args;
     match command {
         "help" | "--help" | "-h" => {
             help();
@@ -706,6 +875,15 @@ fn main() -> ExitCode {
         "system" if args.get(1).map(String::as_str) == Some("inspect") => system_inspect(json),
         "project" if args.get(1).map(String::as_str) == Some("analyze") => project_analyze(json),
         "agent" => agent_command(&args[1..], json),
+        "llm" => llm_command(&args[1..], json),
+        "audit" => audit_command(&args[1..], json),
+        "acp" if args.get(1).map(String::as_str) == Some("serve") => match acp::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("MILI ACP: {error}");
+                ExitCode::from(1)
+            }
+        },
         "mcp" if args.get(1).map(String::as_str) == Some("serve") => match mcp::serve() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

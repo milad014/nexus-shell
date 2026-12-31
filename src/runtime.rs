@@ -75,19 +75,20 @@ pub fn start() -> Result<Value, String> {
     }
 
     let executable = env::current_exe().map_err(|e| format!("Cannot locate mx executable: {e}"))?;
-    Command::new(executable)
+    let runtime_process = Command::new(executable)
         .args(["daemon", "run"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Could not start Agent Runtime: {e}"))?;
+    let runtime_pid = runtime_process.id();
 
     for _ in 0..30 {
         thread::sleep(Duration::from_millis(100));
         if status().is_ok() {
             return Ok(
-                json!({"state": "running", "already_running": false, "socket": socket_path()}),
+                json!({"state": "running", "already_running": false, "pid":runtime_pid, "socket": socket_path()}),
             );
         }
     }
@@ -119,8 +120,20 @@ pub fn stop_agent(id: &str) -> Result<Value, String> {
     rpc("agent.stop", json!({"id": id}))
 }
 
+pub fn agent_logs(id: &str, stream: &str) -> Result<Value, String> {
+    rpc("agent.logs", json!({"id": id, "stream": stream}))
+}
+
 pub fn stop_all_agents() -> Result<Value, String> {
     rpc("agent.stopAll", json!({}))
+}
+
+pub fn agent_sessions() -> Result<Value, String> {
+    rpc("agent.sessions", json!({}))
+}
+
+pub fn audit_events(limit: usize) -> Result<Value, String> {
+    rpc("audit.list", json!({"limit":limit}))
 }
 
 pub fn run() -> Result<(), String> {
@@ -196,6 +209,14 @@ fn handle_client(stream: UnixStream, running: Arc<AtomicBool>, agents: AgentStor
         let result: Result<Value, (i64, String)> = match method {
             "system.ping" => Ok(json!({"state":"running","protocol":"json-rpc-2.0"})),
             "agent.list" => agent_manager::list(&agents).map_err(|e| (-32000, e)),
+            "agent.sessions" => match agent_manager::list(&agents) {
+                Ok(_) => agent_manager::sessions().map_err(|e| (-32000, e)),
+                Err(error) => Err((-32000, error)),
+            },
+            "audit.list" => {
+                let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+                agent_manager::audit_events(limit).map_err(|e| (-32000, e))
+            }
             "agent.spawn" => agent_manager::spawn(&agents, &params),
             "agent.get" => match params.get("id").and_then(Value::as_str) {
                 Some(id) if !id.trim().is_empty() => {
@@ -210,6 +231,18 @@ fn handle_client(stream: UnixStream, running: Arc<AtomicBool>, agents: AgentStor
                 _ => Err((-32602, "agent.stop requires params.id".into())),
             },
             "agent.stopAll" => agent_manager::stop_all(&agents).map_err(|e| (-32000, e)),
+            "agent.logs" => match (
+                params.get("id").and_then(Value::as_str),
+                params.get("stream").and_then(Value::as_str),
+            ) {
+                (Some(id), Some(stream)) => {
+                    agent_manager::logs(&agents, id, stream).map_err(|e| (-32004, e))
+                }
+                _ => Err((
+                    -32602,
+                    "agent.logs requires params.id and params.stream".into(),
+                )),
+            },
             "memory.stats" => crate::memory::stats().map_err(|e| (-32000, e)),
             "memory.recall" => match params.get("query").and_then(Value::as_str) {
                 Some(query) if !query.trim().is_empty() => {

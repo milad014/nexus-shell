@@ -59,6 +59,14 @@ fn open() -> Result<Connection, String> {
              created_at INTEGER NOT NULL,
              FOREIGN KEY(source_event_id) REFERENCES events(id)
          );
+         CREATE TABLE IF NOT EXISTS memory_embeddings (
+             memory_id INTEGER PRIMARY KEY,
+             model TEXT NOT NULL,
+             dimensions INTEGER NOT NULL,
+             vector_json TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             FOREIGN KEY(memory_id) REFERENCES memories(id) ON DELETE CASCADE
+         );
          CREATE TABLE IF NOT EXISTS feedback (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              event_id INTEGER,
@@ -480,7 +488,100 @@ pub fn remember(kind: &str, title: &str, content: &str) -> Result<Value, String>
         params![kind, title, content, now()],
     )
     .map_err(|e| e.to_string())?;
-    Ok(json!({"saved": true, "kind": kind, "title": title}))
+    let memory_id = db.last_insert_rowid();
+    let model = env::var("MILI_EMBED_MODEL").unwrap_or_else(|_| "nomic-embed-text".into());
+    let embedding_status = match crate::llm::embed_ollama(&model, &format!("{title}\n{content}")) {
+        Ok(vector) => {
+            db.execute("INSERT OR REPLACE INTO memory_embeddings(memory_id,model,dimensions,vector_json,created_at) VALUES(?1,?2,?3,?4,?5)",
+                params![memory_id,model,vector.len() as i64,serde_json::to_string(&vector).unwrap_or_default(),now()])
+                .map(|_| "embedded").unwrap_or("saved_without_embedding")
+        }
+        Err(_) => "saved_without_embedding",
+    };
+    Ok(
+        json!({"saved": true, "id":memory_id, "kind": kind, "title": title, "embedding":embedding_status}),
+    )
+}
+
+pub fn semantic_recall(query: &str) -> Result<Value, String> {
+    if query.trim().is_empty() {
+        return Err("A non-empty semantic query is required".into());
+    }
+    let model = env::var("MILI_EMBED_MODEL").unwrap_or_else(|_| "nomic-embed-text".into());
+    let query_vector = crate::llm::embed_ollama(&model, query)?;
+    let db = open()?;
+    // Backfill older explicit memories that predate semantic indexing.
+    let mut missing_stmt = db.prepare("SELECT id,title,content FROM memories WHERE id NOT IN (SELECT memory_id FROM memory_embeddings) ORDER BY id DESC LIMIT 200").map_err(|e|e.to_string())?;
+    let missing_rows = missing_stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut missing = Vec::new();
+    for row in missing_rows {
+        missing.push(row.map_err(|e| e.to_string())?);
+    }
+    drop(missing_stmt);
+    if !missing.is_empty() {
+        let inputs = missing
+            .iter()
+            .map(|(_, title, content)| format!("{title}\n{content}"))
+            .collect::<Vec<_>>();
+        if let Ok(vectors) = crate::llm::embed_ollama_batch(&model, &inputs) {
+            for ((memory_id, _, _), vector) in missing.iter().zip(vectors.iter()) {
+                let _ = db.execute("INSERT OR REPLACE INTO memory_embeddings(memory_id,model,dimensions,vector_json,created_at) VALUES(?1,?2,?3,?4,?5)",
+                    params![memory_id,model,vector.len() as i64,serde_json::to_string(vector).unwrap_or_default(),now()]);
+            }
+        }
+    }
+    let mut statement = db.prepare("SELECT m.id,m.kind,m.title,m.content,m.confidence,m.created_at,e.vector_json FROM memories m JOIN memory_embeddings e ON e.memory_id=m.id WHERE e.model=?1 ORDER BY m.created_at DESC LIMIT 1000").map_err(|e|e.to_string())?;
+    let rows = statement
+        .query_map(params![model], |row| {
+            let vector_json: String = row.get(6)?;
+            Ok((
+                json!({
+                    "id":row.get::<_,i64>(0)?,
+                    "kind":row.get::<_,String>(1)?,
+                    "title":row.get::<_,String>(2)?,
+                    "content":row.get::<_,String>(3)?,
+                    "confidence":row.get::<_,f64>(4)?,
+                    "timestamp":row.get::<_,i64>(5)?
+                }),
+                vector_json,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut matches: Vec<(f32, Value)> = Vec::new();
+    for row in rows {
+        let (memory, vector_json) = row.map_err(|e| e.to_string())?;
+        let vector: Vec<f32> = serde_json::from_str(&vector_json).map_err(|e| e.to_string())?;
+        if vector.len() != query_vector.len() {
+            continue;
+        }
+        let dot: f32 = vector.iter().zip(&query_vector).map(|(a, b)| a * b).sum();
+        let norm_a = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let norm_b = query_vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let score = if norm_a > 0.0 && norm_b > 0.0 {
+            dot / (norm_a * norm_b)
+        } else {
+            0.0
+        };
+        matches.push((score, memory));
+    }
+    matches.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let results: Vec<Value> = matches
+        .into_iter()
+        .take(10)
+        .map(|(score, mut memory)| {
+            memory["similarity"] = json!(score);
+            memory
+        })
+        .collect();
+    Ok(json!({"query":query,"model":model,"results":results,"count":results.len()}))
 }
 
 use rusqlite::OptionalExtension;

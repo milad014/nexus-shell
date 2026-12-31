@@ -228,6 +228,45 @@ fn explicit_login_flag_rejects_non_tty_invocation() {
 }
 
 #[test]
+fn explicit_login_flag_supports_noninteractive_command_mode() {
+    let directory = temp_dir("explicit-login-command");
+    let config = directory.join("config");
+    fs::create_dir_all(config.join("mili")).unwrap();
+    fs::write(
+        directory.join(".profile"),
+        "export MILI_EXPLICIT_PROFILE=profile-loaded\n",
+    )
+    .unwrap();
+    fs::write(
+        config.join("mili/loginrc"),
+        "export MILI_EXPLICIT_LOGINRC=loginrc-loaded\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
+    command
+        .args([
+            "--login",
+            "-c",
+            "printf '%s|%s' \"$MILI_EXPLICIT_PROFILE\" \"$MILI_EXPLICIT_LOGINRC\"",
+        ])
+        .env("HOME", &directory)
+        .env("MILI_CONFIG_HOME", &config);
+    let output = command.output().unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "profile-loaded|loginrc-loaded"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn executes_shell_builtins_as_isolated_pipeline_stages() {
     let output = mx(
         &[

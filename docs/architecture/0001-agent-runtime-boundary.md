@@ -35,4 +35,4 @@ The runtime can survive shell restarts and can serve multiple clients. It adds a
 
 ## Implementation status (2026-12-31)
 
-The first process-supervision slice is implemented: spawn/list/get/stop/stop-all over the per-user JSON-RPC socket, process-group termination, bounded argv, absolute executable validation, canonical workspace validation, and a reduced child environment. This is process lifecycle management, not a security sandbox. Filesystem/network capability enforcement, persistent audit records, and restart recovery remain open.
+The process supervisor now launches through Bubblewrap and prlimit. It enforces read-only host mounts, workspace-only writes, network/PID/IPC/UTS namespaces, dropped capabilities, and process resource limits. Stdout/stderr are persisted separately. Process sessions are restored after unexpected Runtime restarts, and lifecycle changes are recorded in SQLite audit events. The sandbox remains a namespace/rlimit boundary rather than a VM or complete kernel security boundary.

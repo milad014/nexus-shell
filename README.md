@@ -4,7 +4,7 @@
 
 MILI is a local-first developer environment with MILI Shell 1.0 (stable for its documented Linux feature set), a persistent local Agent Runtime, adaptive SQLite memory, and offline speech recognition.
 
-> Status: MILI Shell 1.0 is stable for the documented shell and terminal-workspace scope. The broader agent platform remains early-stage: agent process supervision, LLM reasoning, semantic embeddings, and autonomous task execution are not implemented yet.
+> Status: MILI Shell 1.0 is stable for its documented Linux feature set. The agent platform now includes sandboxed process supervision, persistent sessions, local/API LLM providers, semantic memory, audit logging, and a text-only ACP adapter. The broader autonomous coding-agent workflow remains experimental.
 
 ## Why MILI?
 
@@ -25,12 +25,12 @@ Principles:
 | Developer tools | Project context detection, interactive HTTP client, process and listening-port inspection |
 | Workflows | TOML workflows with parameters, success/failure conditions, dry-run, and configurable failure policy; legacy recorder remains supported |
 | Plugins | Built-in catalog, bounded GitHub/local source staging, Bubblewrap runtime, cgroup resource limits, and deny-by-default workspace/network grants |
-| Runtime | Per-user daemon over a permission-restricted Unix domain socket |
-| Memory | Local SQLite event history, manual memories, retrieval, feedback |
+| Runtime | Per-user daemon over a permission-restricted Unix domain socket; persistent process sessions and lifecycle recovery |
+| Memory | Local SQLite event history, manual memories, Ollama embeddings, cosine-similarity retrieval, feedback |
 | Adaptive intelligence | Repeated-command suggestions and failed-command lookup |
 | Speech | Offline Persian speech-to-text with TinyASR |
 | Audio input | Microphone recording through ALSA; audio-file transcription through FFmpeg |
-| Agent API | JSON-RPC methods for runtime health and shared memory |
+| Agent platform | Bubblewrap + prlimit sandbox, durable stdout/stderr, audit events, Ollama/OpenAI-compatible providers, ACP v1 stdio adapter |
 
 ## Quick start
 
@@ -47,7 +47,7 @@ On Ubuntu:
 
 ~~~bash
 sudo apt update
-sudo apt install -y build-essential curl gzip ffmpeg alsa-utils
+sudo apt install -y build-essential curl gzip ffmpeg alsa-utils bubblewrap util-linux
 ~~~
 
 ### Build and install
@@ -154,31 +154,63 @@ mx feedback last --wrong --note "This suggestion was not relevant"
 
 Memory lives at ~/.local/share/nexus/memory.db. The database directory is private to the current user (0700); the database file is 0600.
 
-## Agent Runtime
+## Agent Runtime and platform
 
-~~~bash
-mx daemon start
-mx daemon status
-mx agent list
-mx daemon stop
-~~~
+The Agent Runtime is a per-user daemon over a permission-restricted Unix domain socket. Agent processes are launched without shell-string evaluation and run inside a Bubblewrap namespace sandbox with a read-only host filesystem, a writable workspace, network isolation, dropped capabilities, and prlimit resource limits.
 
-The runtime uses JSON-RPC 2.0 over a local Unix socket. Implemented methods include system.ping, agent.list, memory.stats, memory.recall, memory.insights, memory.add, and system.shutdown.
+    mx daemon start
+    mx agent spawn --name worker --workspace "$PWD" --exec /absolute/path/to/agent --arg --your-flag
+    mx agent list
+    mx agent logs <agent-id> stdout --follow
+    mx agent logs <agent-id> stderr
+    mx agent sessions
+    mx audit --limit 100
+    mx agent stop <agent-id>
+    mx agent stop-all
+    mx daemon stop
 
-The runtime supervises local agent processes independently from the interactive shell. Spawn requests require an absolute executable path, a canonical existing workspace directory, and a separate argument array; shell-string evaluation is never used. The runtime tracks process IDs and lifecycle states and supports individual and stop-all termination. Agent processes receive a reduced environment that excludes inherited API tokens and other unapproved variables.
+Agent stdout and stderr are stored separately under ~/.local/share/nexus/agents/. Process metadata is persisted in SQLite. After an unexpected Runtime crash, active sessions are rehydrated and surviving process groups can still be inspected or stopped. A graceful daemon shutdown intentionally stops active agents.
 
-Start an agent with:
+The sandbox requires bubblewrap and prlimit (provided by util-linux). It isolates filesystem writes to the selected workspace, disables network access, creates private PID/IPC/UTS namespaces, drops Linux capabilities, and applies address-space, CPU-time, file-size, and open-file limits. It is a Linux namespace/rlimit boundary, not a VM or a complete kernel security boundary; cgroups, seccomp, and Landlock are not yet enabled.
 
-```bash
-mx daemon start
-mx agent spawn --name coder --workspace "$PWD" --exec /absolute/path/to/agent --arg --your-flag
-mx agent list
-mx agent stop <agent-id>
-mx agent stop-all
-mx daemon stop
-```
+### LLM providers
 
-The workspace is currently the process working directory, not an OS-enforced filesystem sandbox. Agents still run with the current user's operating-system permissions. Network restrictions, filesystem isolation, explicit secret grants, durable session recovery, and audit-log persistence remain future security work.
+MILI supports Ollama and OpenAI-compatible Chat Completions providers:
+
+    mx llm models --provider ollama
+    mx llm chat --provider ollama --model qwen2.5-coder:1.5b-base --prompt "Explain Rust ownership"
+    MILI_OPENAI_API_KEY="$OPENAI_API_KEY" mx llm models --provider openai
+
+Configuration:
+- MILI_OLLAMA_URL defaults to http://127.0.0.1:11434.
+- MILI_OPENAI_BASE_URL defaults to https://api.openai.com/v1.
+- MILI_OPENAI_API_KEY is read from the environment, never from command-line arguments.
+- MILI_ACP_PROVIDER and MILI_ACP_MODEL configure new ACP sessions.
+
+### Semantic memory
+
+Install an Ollama embedding model, then save and search memories semantically:
+
+    ollama pull nomic-embed-text
+    mx memory add --kind note --title "Rust ownership" --content "Ownership prevents data races."
+    mx memory semantic "How does Rust prevent data races?"
+
+MILI stores embeddings and model metadata in SQLite and ranks matches with cosine similarity. Text memories can still be saved if Ollama is unavailable, but semantic search requires the embedding model.
+
+### Audit log
+
+The SQLite audit log records Agent lifecycle transitions, provider/model usage metadata, and ACP session events. It does not store full prompts or model transcripts.
+
+    mx audit
+    mx audit --limit 100
+
+### ACP adapter
+
+Run the text-only ACP v1 adapter over stdio:
+
+    mx acp serve
+
+It supports initialization, persistent session creation/loading with history replay, text prompts, cancellation, and ping. It does not yet expose terminal or filesystem tools, MCP server connections, image/audio input, or autonomous code editing. See the Agent Platform architecture document for the current boundary and configuration.
 
 ### MCP server
 
@@ -218,6 +250,7 @@ More detail:
 - [MILI Shell guide](docs/mili-shell-preview.md)
 - [Shell language engine architecture](docs/architecture/0003-shell-language-engine.md)
 - [PTY-backed terminal workspace](docs/architecture/0004-terminal-workspace.md)
+- [Agent platform and sandbox architecture](docs/architecture/0006-agent-platform.md)
 - [Context-aware tools and workflows](docs/architecture/0005-context-devtools-workflows.md)
 - [System architecture](docs/architecture/system-overview.md)
 - [Local adaptive memory decision](docs/architecture/0002-local-adaptive-memory.md)
@@ -244,10 +277,12 @@ CI runs formatting, tests, and a release build on pushes and pull requests.
 - [x] Persian offline speech-to-text with TinyASR
 - [ ] English and additional language packs
 - [ ] Streaming microphone transcription
-- [ ] Semantic search and memory ranking
+- [x] Semantic search and memory ranking
 - [ ] Versioned troubleshooting recipes
-- [ ] Local LLM reasoning provider
-- [ ] Agent lifecycle management and MCP adapter
+- [x] Local/API LLM provider layer
+- [x] Sandboxed agent lifecycle, persistent sessions, and audit log
+- [x] Text-only ACP v1 adapter with persistent sessions and cancellation
+- [x] MCP stdio memory adapter
 - [x] Nested split-pane terminal workspace
 - [x] Context-aware project inspection and developer utilities
 - [x] Interactive HTTP request builder

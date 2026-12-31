@@ -33,9 +33,9 @@ The interactive Zsh integration records command text, current directory, and exi
 - No automatic command execution.
 - No shell configuration changes from suggestions.
 - No remote memory provider.
-- No LLM-based reasoning or semantic vector search in this milestone.
+- Semantic retrieval is optional and depends on a locally installed Ollama embedding model.
 - Suggestions are deterministic heuristics and must be labeled as such.
 
 ## Consequences
 
-The initial system is usable offline and auditable. It provides a stable data model for future semantic retrieval, recipe memory, and an optional local reasoning provider. SQLite migrations must remain backward-compatible as the schema evolves.
+The system remains usable without a model. When Ollama and the configured embedding model are available, MILI stores vectors in SQLite and ranks semantic matches with cosine similarity. SQLite schema changes must remain backward-compatible.

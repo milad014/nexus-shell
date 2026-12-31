@@ -21,7 +21,7 @@ Principles:
 
 | Area | What works today |
 | --- | --- |
-| Terminal | Rust shell with pipelines, redirections, expansions, `if`/`for`/`while`/`case`, functions, loop control, literal here-documents, nested horizontal/vertical PTY workspace, Command Palette, completion and history |
+| Terminal | Rust shell with pipelines, redirections, parameter/arithmetic expansion, `if`/`for`/`while`/`until`/`case`, functions, loop control, subshell/brace groups, here-documents, nested horizontal/vertical PTY workspace, Command Palette, completion and history |
 | Developer tools | Project context detection, interactive HTTP client, process and listening-port inspection |
 | Workflows | TOML workflows with parameters, success/failure conditions, dry-run, and configurable failure policy; legacy recorder remains supported |
 | Plugins | Built-in catalog, bounded GitHub/local source staging, Bubblewrap runtime, cgroup resource limits, and deny-by-default workspace/network grants |

@@ -27,7 +27,7 @@ The Rust shell has a separate lexer, parser, expansion stage, and process execut
 - while and until loops with condition and body lists, including break and continue.
 - Background commands with &.
 - Input, output, append, and stderr redirections: <, >, >>, 2>, and `2>&1` (canonical `>file 2>&1` ordering).
-- Here-documents with `<<DELIMITER`; unquoted delimiters enable parameter/command expansion, while quoted delimiters preserve literal content. `<<-` strips leading tabs from body and delimiter lines.
+- Here-documents with `<<DELIMITER`; unquoted delimiters enable parameter/command/arithmetic expansion, while quoted delimiters preserve literal content. `<<-` strips leading tabs from body and delimiter lines.
 - case/esac selection with alternative patterns and wildcard matching.
 - Subshell groups `( ... )` with isolated environment and working-directory changes.
 - Brace command groups `{ ...; }` that execute in the current shell context.
@@ -52,7 +52,7 @@ Foreground pipelines run in their own process groups. MILI temporarily transfers
 
 ## Current shell-language limitations
 
-MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators/assignment expressions and parameter pattern-removal modifiers, and advanced file-descriptor duplication and ordering combinations. for loops currently require an explicit `in` word list; numbered break/continue levels are not implemented; plain break and continue are supported inside loops. IFS customization and full POSIX field-splitting/globbing corner cases are also not implemented. Built-ins inside multi-stage pipelines are not yet executed as child built-ins.
+MILI is an incremental shell implementation, not yet a complete POSIX or Bash replacement. Unsupported language features include arrays, process substitution, advanced arithmetic operators and assignment expressions, parameter pattern-removal modifiers, numbered break/continue levels, and advanced file-descriptor duplication/ordering combinations. The common `$@`/`$*` expansions are supported, but full IFS semantics and all POSIX field-splitting/globbing corner cases are not. Built-ins and compound commands inside multi-stage pipelines are not yet executed as child commands. Here-document expansion supports the implemented variable, command, and arithmetic expansion forms, not every POSIX quoting/backslash edge case.
 
 MILI can now be launched directly as an interactive shell, but it is not yet ready to replace the account's login shell. Keep Zsh as the account's login shell until the compatibility and security checklist below is completed and the final TTY/SSH acceptance tests pass.
 

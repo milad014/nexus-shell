@@ -1,10 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- Complete the first substantial MILI shell-language expansion: `while`/`until`, `case`, functions, `return`, `shift`, implicit positional `for`, subshells, and brace groups.
+- Add here-documents (`<<`, `<<-`) with quoted-delimiter behavior and variable/command expansion.
+- Add integer arithmetic expansion and common parameter defaults, assignment, alternate-value, and length operators.
+- Add stderr-to-stdout duplication (`2>&1`) and correct single-pass command expansion for external commands.
+- Add regression coverage for loop-control status isolation, positional parameters, terminal behavior, and here-document processing.
+- Keep the account login shell unchanged pending final compatibility and SSH validation.
+
 ## 0.3.0
 
-- Extend the shell grammar with `while` loops, `break`, `continue`, `case`/`esac` pattern selection, and expandable/literal here-documents with quote-sensitive delimiter behavior.
-- Add POSIX-style shell function definitions with positional arguments, `return`, and `shift`.
-- Expand shell parser, runtime, and CLI integration coverage.
 - Add offline Persian speech-to-text powered by TinyASR.
 - Add verified model installation with pinned Hugging Face revision and SHA-256 checks.
 - Add microphone capture through ALSA arecord.

@@ -12,8 +12,8 @@ A shell must preserve quote provenance and operator boundaries. Splitting comman
 The shell is separated into four stages:
 
 1. Lexer: produces typed tokens, preserves quote provenance, and reports byte-offset syntax errors.
-2. Parser: builds a typed AST for scripts, conditional lists, negated pipelines, if/for/while/case clauses, function definitions, commands, words, and redirections.
-3. Expansion: handles environment variables, command substitution, leading tilde, unquoted field splitting, and unquoted filename patterns.
+2. Parser: builds a typed AST for scripts, conditional lists, negated pipelines, if/for/while/until/case clauses, function definitions, subshells, brace groups, commands, words, and redirections.
+3. Expansion: handles environment and common parameter expansions, integer arithmetic, command substitution, leading tilde, unquoted field splitting, and unquoted filename patterns.
 4. Executor: runs commands and pipelines, applies redirections, evaluates conditional lists, and manages background process groups.
 
 The AST shape is:
@@ -40,9 +40,13 @@ Words retain ordered fragments with quote provenance: Unquoted, Single, Double, 
 - Conditional operators: && and ||
 - List separators: semicolon and newline.
 - Background marker: &
-- Redirections: <, >, >>, and 2>
+- Redirections: <, >, >>, 2>, and canonical `2>&1`.
+- Here-documents: `<<` and tab-stripping `<<-`, with quoted delimiters and common expansion.
+- Compound commands: if/for/while/until/case, functions, subshells, and brace groups.
+- Loop control and function built-ins: break, continue, return, and shift.
+- Common parameter defaults/assignment/alternate/length forms and basic integer arithmetic expansion.
 - Token-boundary comments.
-- Command substitution with $(...).
+- Command substitution with `$(...)` and backticks.
 
 ## Process and terminal semantics
 
@@ -50,7 +54,7 @@ Each foreground pipeline is placed in a process group. MILI transfers terminal f
 
 ## Known limitations
 
-if/then/elif/else/fi, explicit-word-list for loops, while loops, case/esac selection, and POSIX-style function definitions are supported as standalone list items. for loops support explicit word lists and implicit function positional parameters; numbered break/continue levels are not implemented. Functions support `return` and `shift`; `$@` and `$*` currently join positional arguments with spaces. Arrays, subshells, advanced arithmetic operators and assignment expressions, full here-document expansion semantics, process substitution, advanced arithmetic operators and assignment expressions, parameter pattern-removal modifiers, advanced file-descriptor duplication and ordering combinations, full IFS semantics, and compound commands embedded in pipelines or conditional lists remain unsupported. Built-ins in multi-stage pipelines are not yet executed as child built-ins.
+The implementation remains incremental and is not a complete POSIX/Bash replacement. Arrays, process substitution, advanced arithmetic operators/assignment expressions, parameter pattern-removal modifiers, numbered break/continue levels, full IFS semantics, advanced file-descriptor duplication ordering, and compound commands/built-ins embedded in multi-stage pipelines are not implemented. Here-document expansion covers common variable, command, and arithmetic forms but not every POSIX quoting/backslash edge case. A standalone quoted `"$@"` preserves argument boundaries; mixed quoted/unquoted positional expansion is not fully POSIX-compatible. Job control is tested interactively but is not claimed to be fully POSIX-conformant.
 
 ## Consequences
 

@@ -739,8 +739,28 @@ fn builtin(args: &[String]) -> Option<i32> {
             Some(0)
         }
         "jobs" => {
-            let mut running = jobs().lock().unwrap_or_else(|e| e.into_inner());
-            for job in running.iter_mut() {
+            let mut long = false;
+            let mut pids_only = false;
+            let mut running_only = false;
+            let mut stopped_only = false;
+            for option in &args[1..] {
+                match option.as_str() {
+                    "-l" => long = true,
+                    "-p" => pids_only = true,
+                    "-r" => running_only = true,
+                    "-s" => stopped_only = true,
+                    _ => {
+                        eprintln!("mx: jobs: unsupported option: {option}");
+                        return Some(2);
+                    }
+                }
+            }
+            if running_only && stopped_only {
+                eprintln!("mx: jobs: -r and -s are mutually exclusive");
+                return Some(2);
+            }
+            let mut jobs = jobs().lock().unwrap_or_else(|e| e.into_inner());
+            for job in jobs.iter_mut() {
                 refresh_job(job);
                 let state = if job.stopped {
                     "stopped"
@@ -749,7 +769,25 @@ fn builtin(args: &[String]) -> Option<i32> {
                 } else {
                     "running"
                 };
-                println!("[{}] {state}", job.id);
+                if running_only && state != "running" || stopped_only && state != "stopped" {
+                    continue;
+                }
+                if pids_only {
+                    println!("{}", job.pgid.as_raw());
+                } else if long {
+                    let children = job
+                        .pids
+                        .iter()
+                        .map(|pid| pid.as_raw().to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    println!(
+                        "[{}] {} pgid={} pids=[{}]",
+                        job.id, state, job.pgid, children
+                    );
+                } else {
+                    println!("[{}] {state}", job.id);
+                }
             }
             Some(0)
         }

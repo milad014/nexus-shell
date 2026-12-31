@@ -1319,3 +1319,26 @@ fn kill_builtin_sends_signals_to_jobs_and_processes() {
     let output = mx(&["-c", "kill -NOT_A_SIGNAL 123"], None);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn jobs_supports_pid_long_running_and_stopped_filters() {
+    let output = mx(
+        &[
+            "-c",
+            "sleep 10 & jobs -p; jobs -l; jobs -r; jobs -s; kill -TERM %1; wait %1",
+        ],
+        None,
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(143),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().count() >= 3, "{stdout}");
+    assert!(stdout.contains("pgid="), "{stdout}");
+
+    let output = mx(&["-c", "jobs -r -s"], None);
+    assert_eq!(output.status.code(), Some(2));
+}

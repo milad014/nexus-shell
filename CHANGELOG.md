@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- Expand jobs with -p process-group output and -l detailed job/PID information.
+- Add -r and -s filters for running and stopped jobs, with incompatible-option validation.
+- Add integration coverage for job listing modes and filtering.
+
+
 ## 0.8.0
 
 - Add the kill builtin with named/numeric signal selection and PID/job targets.
